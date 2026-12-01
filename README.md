@@ -73,9 +73,26 @@ OR-for-safety / AND-for-closing rules) is only prototyped inside the test
 file (`tests/policyAnchors.test.ts`); it becomes its own real module when
 M4 wires the live pipeline and M5 wires the LLM.
 
-Milestones M2–M7 (policy, outbound, pipeline/timers, LLM chain,
-reliability, live smoke test) land in that order per PRD section 15; each
-has its own exit check before the next starts.
+**M3 Outbound** — done: the full creator/manager message catalogue
+(`src/outbound/templates.ts`, Appendix B verbatim, with the G3 phase table
+corrected to the *post*-transition phase — since decide()/apply() commit
+atomically before the actual send, the guard observes the already-updated
+phase, not the pre-condition one 9.1's prose describes), the last-gate
+send guard (`src/outbound/guard.ts`, G1–G14), the exactly-once outbox
+(`src/outbound/outbox.ts` — claim-with-lease, crash reconciliation against
+the Sent folder by Message-ID), and the summary/escalation/manager-message
+renderers (`src/report/`). The M1 validation report now actually enqueues
+through the outbox instead of just producing text. Exit check:
+`tests/universalAssertions.test.ts` runs a small mixed scenario through
+decide → templates → guard → outbox → summary and checks A1, A2, A3, A4,
+A5, A6, A7, A9, A10, A13. 77 tests total, typecheck clean.
+
+Deferred (no supporting module yet): A8 (events/evidence), A11 (LLM
+determinism), A12 (manager commands) — these land with M4/M5.
+
+Milestones M4–M7 (pipeline/timers, LLM chain, reliability, live smoke
+test) land in that order per PRD section 15; each has its own exit check
+before the next starts.
 
 ## Local setup
 

@@ -40,22 +40,32 @@ const BUDGET_FIELD: Record<TemplateId, "clarification" | "reminder" | "counter" 
   T15: "none",
 };
 
-/** Which phases a template may be sent from (G3), per the 9.1 "sent when" column. T01/T07/T09/T10 join here too even though not in BUDGET_FIELD (no shared budget). */
+/**
+ * Which phase a template is consistent with at guard time (G3). Section 6
+ * requires the phase transition and the outbox row to commit in the same
+ * transaction as each other — i.e. before the actual send — so by the time
+ * the guard re-reads the invitation (11.1's "re-reads at send time"), the
+ * phase has *already* moved to the template's resulting phase. This table
+ * is therefore the post-transition phase (matching 7.1's phase meanings —
+ * "OFFERED: offer sent", "CLARIFYING: the one clarification sent", etc.),
+ * not the pre-condition phase the 9.1 "sent when" column describes in
+ * prose.
+ */
 export const ALLOWED_PHASES: Record<string, string[]> = {
-  T01: ["QUEUED"],
-  T02: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T04: ["OFFERED", "CLARIFYING"],
-  T05: ["COUNTERED"],
-  T06: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T06b: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T06c: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T06d: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T07: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T08: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"],
-  T09: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T10: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T11: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T12: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"],
+  T01: ["OFFERED"],
+  T02: ["CONFIRMED"],
+  T04: ["COUNTERED"],
+  T05: ["DECLINED"],
+  T06: ["CLARIFYING"],
+  T06b: ["CLARIFYING"],
+  T06c: ["CLARIFYING"],
+  T06d: ["CLARIFYING"],
+  T07: ["OFFERED", "CLARIFYING", "COUNTERED"], // no phase change
+  T08: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"], // no definitive change
+  T09: ["CONFIRMED"],
+  T10: ["OFFERED", "CLARIFYING", "COUNTERED"], // returns to normal negotiation
+  T11: ["DECLINED"],
+  T12: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"], // no required change
   T13: ["OFFERED", "CLARIFYING", "COUNTERED"],
   T14: ["OFFERED", "CLARIFYING", "COUNTERED"],
   T15: ["OFFERED", "CLARIFYING", "COUNTERED"],

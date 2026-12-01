@@ -12,6 +12,20 @@ interface InvitationRow {
   campaign: string;
   phase: string;
 }
+interface OutboxRow {
+  id: number;
+  invite_id: string | null;
+  kind: string;
+  to: string;
+  subject: string;
+  body: string;
+  idempotency_key: string;
+  message_id_header: string | null;
+  status: string;
+  attempts: number;
+  lease_until: string | null;
+  sent_at: string | null;
+}
 
 /**
  * Just enough of the Neon HTTP driver's shape (callable + `.transaction()`)
@@ -22,6 +36,8 @@ export class FakeNeonDb {
   runs: RunRow[] = [];
   invitations: InvitationRow[] = [];
   suppression: string[] = [];
+  outbox: OutboxRow[] = [];
+  private nextOutboxId = 1;
 
   client: NeonLike = Object.assign(
     async (text: string, params: unknown[] = []) => this.run(text, params),
@@ -63,6 +79,62 @@ export class FakeNeonDb {
     if (t.startsWith("INSERT INTO invitations")) {
       const [invite_id, , creator_id, , , campaign] = params as string[];
       this.invitations.push({ invite_id, creator_id, campaign, phase: "QUEUED" });
+      return [];
+    }
+    if (t.startsWith("INSERT INTO outbox")) {
+      const [invite_id, kind, to, subject, body, idempotency_key, message_id_header] = params as [
+        string | null, string, string, string, string, string, string,
+      ];
+      if (this.outbox.some((o) => o.idempotency_key === idempotency_key)) return [];
+      const row: OutboxRow = {
+        id: this.nextOutboxId++,
+        invite_id,
+        kind,
+        to,
+        subject,
+        body,
+        idempotency_key,
+        message_id_header,
+        status: "PENDING",
+        attempts: 0,
+        lease_until: null,
+        sent_at: null,
+      };
+      this.outbox.push(row);
+      return [{ id: row.id }];
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'SENDING'")) {
+      const [nowIso, leaseIso, limit] = params as [string, string, number];
+      const now = new Date(nowIso).getTime();
+      const claimable = this.outbox
+        .filter((o) => o.status === "PENDING" || (o.status === "SENDING" && o.lease_until !== null && new Date(o.lease_until).getTime() < now))
+        .slice(0, limit);
+      for (const row of claimable) {
+        row.status = "SENDING";
+        row.lease_until = leaseIso;
+        row.attempts += 1;
+      }
+      return claimable.map((row) => ({ ...row }));
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'SENT'")) {
+      const [id, sentAt] = params as [number, string];
+      const row = this.outbox.find((o) => o.id === id);
+      if (row) {
+        row.status = "SENT";
+        row.sent_at = sentAt;
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'BLOCKED'")) {
+      const [id] = params as [number];
+      const row = this.outbox.find((o) => o.id === id);
+      if (row) row.status = "BLOCKED";
+      return [];
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'PENDING'")) {
+      const [id] = params as [number];
+      const row = this.outbox.find((o) => o.id === id);
+      if (row) row.status = "PENDING";
       return [];
     }
     throw new Error(`FakeNeonDb: unhandled query: ${t}`);

@@ -1,0 +1,132 @@
+import { randomUUID } from "node:crypto";
+import type { Transport, OutboundMail } from "../mail/transport.js";
+import { runGuard, type GuardContext, type OutboundCandidate } from "./guard.js";
+
+export interface NeonLike {
+  (text: string, params?: unknown[]): Promise<any[]>;
+}
+
+export interface OutboxRow {
+  id: number;
+  invite_id: string | null;
+  kind: string;
+  to: string;
+  subject: string;
+  body: string;
+  idempotency_key: string;
+  message_id_header: string | null;
+  status: "PENDING" | "SENDING" | "SENT" | "FAILED" | "BLOCKED";
+  attempts: number;
+}
+
+const LEASE_MINUTES = 5;
+
+/** Step 1 of exactly-once sending (9.4): commit the decision and its send intent in one place. */
+export async function enqueueOutbox(
+  client: NeonLike,
+  row: { inviteId: string | null; kind: string; to: string; subject: string; body: string; idempotencyKey: string },
+): Promise<{ inserted: boolean }> {
+  const messageIdHeader = `<${randomUUID()}@agent-domain>`;
+  const result = await client(
+    `INSERT INTO outbox (invite_id, kind, "to", subject, body, idempotency_key, message_id_header, status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING')
+     ON CONFLICT (idempotency_key) DO NOTHING
+     RETURNING id`,
+    [row.inviteId, row.kind, row.to, row.subject, row.body, row.idempotencyKey, messageIdHeader],
+  );
+  return { inserted: result.length > 0 };
+}
+
+/** Step 2: claim PENDING rows, or ones whose lease expired after a crash (11.2). */
+export async function claimPendingRows(client: NeonLike, now: Date, limit = 20): Promise<OutboxRow[]> {
+  const leaseUntil = new Date(now.getTime() + LEASE_MINUTES * 60_000).toISOString();
+  return client(
+    `UPDATE outbox SET status = 'SENDING', lease_until = $2, attempts = attempts + 1
+     WHERE id = ANY(
+       SELECT id FROM outbox
+       WHERE status = 'PENDING' OR (status = 'SENDING' AND lease_until < $1)
+       ORDER BY id
+       LIMIT $3
+     )
+     RETURNING id, invite_id, kind, "to", subject, body, idempotency_key, message_id_header, status, attempts`,
+    [now.toISOString(), leaseUntil, limit],
+  );
+}
+
+async function markSent(client: NeonLike, id: number, sentAt: string): Promise<void> {
+  await client(`UPDATE outbox SET status = 'SENT', sent_at = $2 WHERE id = $1`, [id, sentAt]);
+}
+async function markBlocked(client: NeonLike, id: number): Promise<void> {
+  await client(`UPDATE outbox SET status = 'BLOCKED' WHERE id = $1`, [id]);
+}
+async function markPendingForRetry(client: NeonLike, id: number): Promise<void> {
+  await client(`UPDATE outbox SET status = 'PENDING' WHERE id = $1`, [id]);
+}
+
+export interface FlushResult {
+  sent: number;
+  blocked: number;
+  retried: number;
+  reconciledAsSent: number;
+}
+
+/**
+ * Step 2-3 of exactly-once sending (9.4): claim, guard, send, mark SENT; on
+ * a crash between the SMTP call and the SENT write, reconcile against the
+ * Sent folder by Message-ID rather than blindly resending.
+ */
+export async function flushOutboxOnce(params: {
+  client: NeonLike;
+  transport: Transport;
+  now: Date;
+  resolveGuardContext: (row: OutboxRow) => Promise<GuardContext>;
+}): Promise<FlushResult> {
+  const { client, transport, now, resolveGuardContext } = params;
+  const rows = await claimPendingRows(client, now);
+  const result: FlushResult = { sent: 0, blocked: 0, retried: 0, reconciledAsSent: 0 };
+
+  for (const row of rows) {
+    const candidate: OutboundCandidate = {
+      kind: row.kind,
+      to: row.to,
+      subject: row.subject,
+      body: row.body,
+      idempotencyKey: row.idempotency_key,
+      recipientType: row.kind.startsWith("T") ? "creator" : "manager",
+    };
+    const ctx = await resolveGuardContext(row);
+    const verdict = runGuard(candidate, ctx);
+
+    if (!verdict.ok) {
+      await markBlocked(client, row.id);
+      result.blocked++;
+      continue;
+    }
+
+    const mail: OutboundMail = {
+      to: row.to,
+      subject: row.subject,
+      body: row.body,
+      messageId: row.message_id_header ?? `<${randomUUID()}@agent-domain>`,
+    };
+
+    try {
+      await transport.send(mail);
+      await markSent(client, row.id, now.toISOString());
+      result.sent++;
+    } catch {
+      // Crash/exception between the SMTP call and the SENT write: check the
+      // Sent folder by Message-ID before assuming nothing happened (9.4.3).
+      const found = row.message_id_header ? await transport.findSent(row.message_id_header) : false;
+      if (found) {
+        await markSent(client, row.id, now.toISOString());
+        result.reconciledAsSent++;
+      } else {
+        await markPendingForRetry(client, row.id);
+        result.retried++;
+      }
+    }
+  }
+
+  return result;
+}

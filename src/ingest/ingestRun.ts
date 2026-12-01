@@ -2,7 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { readWorkbook } from "./workbook.js";
 import { validateWorkbook } from "./validate.js";
 import { renderValidationReport } from "./report.js";
+import { enqueueOutbox } from "../outbound/outbox.js";
 import type { Issue, Note, RunPlan } from "./types.js";
+
+export const M1_SUBJECT = "Roster file could not be processed: no emails sent";
 
 export interface NeonLike {
   (text: string, params?: unknown[]): Promise<any[]>;
@@ -148,6 +151,16 @@ async function blockRun(client: NeonLike, fileSha256: string, uploader: string, 
     `INSERT INTO runs (run_id, uploader, file_sha256, status, config_json) VALUES ($1, $2, $3, 'BLOCKED', $4)`,
     [runId, uploader, fileSha256, JSON.stringify({ reportText, issueCount: issues.length })],
   );
+  // M1 validation report: one reply to the uploader, enqueued through the
+  // same exactly-once outbox every other message goes through (9.4).
+  await enqueueOutbox(client, {
+    inviteId: null,
+    kind: "M1",
+    to: uploader,
+    subject: M1_SUBJECT,
+    body: reportText,
+    idempotencyKey: `${runId}:M1`,
+  });
   return { kind: "BLOCKED", runId, issues, notes, reportText };
 }
 
