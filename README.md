@@ -182,11 +182,97 @@ PRD's SQLite-file assumption); a second issue on an already-open
 escalation still doesn't append to the same thread (7.5, carried over
 from M4).
 
-Milestone M7 (live smoke test) is a real Gmail test mailbox against the
-free providers, which this environment can't exercise.
+**M7 Live smoke test** — partially done: the real `Transport`
+(`src/mail/imapSmtp.ts`, Gmail IMAP/SMTP with an app password, UID cursor
+tracking via `mail_cursor`, UIDVALIDITY-change resync, `findSent` for
+crash reconciliation) is built and wired into production
+(`api/tick.ts` now runs the full pipeline — real mail, real LLM chain —
+once `MAIL_BACKEND=imap_smtp` and its env vars are set; until then it
+stays in the heartbeat-only mode it's always run in, so this change is
+safe either way). Typecheck is clean and the existing 174 tests still
+pass, but **none of them exercise the real IMAP/SMTP code**, because
+this environment has no Gmail test mailbox or credentials. The actual
+five-creator smoke test with replies sent by hand is accordingly
+unfinished — it needs you. See the runbook below.
 
-Milestones M0–M6 are built and tested; M7 needs real credentials the
-user must supply.
+Milestones M0–M6 are built and tested end to end against doubles; M7's
+remaining step needs real credentials and a human sending real replies.
+
+## Operator runbook
+
+### One-time setup: a Gmail test mailbox
+
+1. Create (or pick) a Gmail account to act as the agent's mailbox.
+2. Turn on 2-Step Verification on that account (required for app passwords).
+3. Generate an app password: Google Account → Security → 2-Step
+   Verification → App passwords. Name it "glowleaf" or similar; copy the
+   16-character password it gives you once — it won't be shown again.
+4. In Vercel, set these env vars (`vercel env add <NAME>`, or the
+   dashboard → Settings → Environment Variables), for Production at least:
+   - `MAIL_BACKEND=imap_smtp`
+   - `MAIL_USER=` the Gmail address
+   - `MAIL_APP_PASSWORD=` the 16-character app password (no spaces)
+   - `IMAP_HOST=imap.gmail.com`
+   - `SMTP_HOST=smtp.gmail.com`
+   - `UPLOADERS=` your own email address (comma-separated if more than one)
+   - `OPERATOR_EMAIL=` where you want alerts
+   - `SEND_MODE=sandbox` and `SANDBOX_ALLOWLIST=` your own test addresses,
+     until you're ready for `SEND_MODE=live`
+5. Redeploy (`vercel deploy --prod`) so the new env vars take effect.
+6. Optionally set `GEMINI_API_KEY`/`GEMINI_MODEL` and/or
+   `GROQ_API_KEY`/`GROQ_MODEL` to enable the real LLM chain; without
+   them the agent still runs correctly on the rules-only fallback (8.4).
+7. Run `npm run cli -- selftest` locally (with the same env vars in your
+   `.env`) to confirm whichever LLM providers you configured are
+   reachable.
+
+### Running the five-creator smoke test (14.1's "live" profile)
+
+This is the one step this build can't do for you — it needs a real
+mailbox and a human sending real replies.
+
+1. Build a 5-row `Creators`/`Invitations` workbook (see `PRD.md` section 5
+   for the exact columns, or copy the shape `tests/harness/workbookBuilder.ts`
+   generates) using test email addresses you control, all inside
+   `SANDBOX_ALLOWLIST`.
+2. Ingest it: `npm run cli -- ingest <file.xlsx> --uploader <your-email>`.
+3. Make sure the external pinger (see above) is hitting `/api/tick` every
+   minute, or run `npm run cli -- tick` by hand repeatedly while testing.
+4. Check that each creator receives a T01 offer.
+5. From each test mailbox, send a reply exercising a different path: a
+   plain acceptance, an above-max ask (expect one counter), an unclear
+   reply (expect one clarification), an opt-out, and silence (expect a
+   reminder at 60 minutes, then `NO_RESPONSE`).
+6. Confirm the manager (`UPLOADERS` address) receives the summary within
+   120 minutes of the first send, with one line per invitation matching
+   the exact pattern in PRD section 10.
+7. Check `outreach_evidence.csv`-equivalent data in the `events` table
+   (or add the `export-evidence` CLI command — not yet built — to produce
+   the file itself) to confirm every confirmed fee has a stored quote.
+
+### Day-to-day operations
+
+- **Start:** nothing to start — the Vercel deployment + external pinger
+  are always "on". Ingesting a roster (CLI or, once the real IMAP ingest
+  path is built, by emailing it to `MAIL_USER`) begins a run.
+- **Stop one run:** send an email with the single word `STOP` from the
+  roster's `UPLOADERS` address or any invitation's `manager_email`, from
+  any mailbox, in any thread. Confirmed by a reply within one tick.
+- **Stop everything immediately:** set `GLOWLEAF_HALT=1` in Vercel's env
+  vars and redeploy, or run `npm run cli -- halt` (not yet built — for now,
+  set the env var).
+- **Read an alert:** M5 operator alerts arrive at `OPERATOR_EMAIL` with
+  subject `Glowleaf agent alert: <kind>`; the body names what failed,
+  since when, and what's affected. The watchdog (130 min, no summary) and
+  escalation-accounting mismatch checks run every tick automatically.
+- **Add a suppression:** insert a row into the `suppression` table
+  directly (`email_norm`, lower-cased and trimmed) via the Neon console,
+  or the `suppress` CLI command (not yet built).
+- **Rotate the app password:** generate a new one in Google Account
+  settings, update `MAIL_APP_PASSWORD` in Vercel, redeploy. The old
+  password stops working immediately; there's no downtime if you do this
+  between ticks (they're 1 minute apart, so effectively no window at all
+  matters here).
 
 ## Local setup
 
