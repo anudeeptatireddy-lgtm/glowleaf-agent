@@ -6,86 +6,90 @@
 <title>Glowleaf ✨ Operator Dashboard</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;0,9..144,900;1,9..144,600&family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Epilogue:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-  /* Palette pulled straight from drinkpoppi.com's own CSS: hot pink header,
-     lime, sky blue, deep purple, green, cream — flat blocks, no gradients. */
+  /* Palette + type pulled from alaninu.com's own CSS: hot pink -> soft pink
+     gradient, teal pill buttons, navy ink, Epilogue body (exact match),
+     Lilita One standing in for their paid "Lulo Clean One" display face —
+     same bold rounded-condensed bubble-letter character, free on Google Fonts. */
   :root {
-    --cream: #fff3e3; --paper: #ffffff; --ink: #161616; --muted: #6b6558;
-    --pink: #ec008c; --pink-deep: #a3005f;
-    --lime: #e3f205; --blue: #00aeef; --purple: #440099; --green: #27c93f; --orange: #ff6a1a;
-    --good: #1a7a2e; --bad: var(--pink-deep);
-    --good-bg: var(--lime); --good-ink: #163a00;
-    --info-bg: var(--blue); --info-ink: #ffffff;
-    --bad-bg: var(--pink); --bad-ink: #ffffff;
-    --warn-bg: var(--orange); --warn-ink: #2b1400;
-    --radius: 18px;
+    --cream: #fdf4f0; --paper: #ffffff; --ink: #32205c; --navy: #343579; --muted: #8a7fa8;
+    --pink: #f04e98; --pink-soft: #ffd9ea; --pink-pale: #fff0f6;
+    --teal: #3ccdba; --teal-deep: #0b927e; --purple: #7566ad; --orange: #ffa718;
+    --good: #0b927e; --bad: #e23f73;
+    --good-bg: #d8f6ef; --good-ink: #0b7a68;
+    --info-bg: #e7e6ff; --info-ink: #5648c7;
+    --bad-bg: #ffe1ec; --bad-ink: #d6336c;
+    --warn-bg: #fff1d6; --warn-ink: #b5790a;
+    --radius: 22px;
+    --glow: 0 14px 34px -14px rgba(240, 78, 152, .35);
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; color: var(--ink); background: var(--cream);
-    font: 15px/1.5 "Poppins", -apple-system, BlinkMacSystemFont, sans-serif;
+    font: 15px/1.6 "Epilogue", -apple-system, BlinkMacSystemFont, sans-serif;
     min-height: 100vh;
   }
-  h1, h2, h3 { font-family: "Fraunces", Georgia, serif; }
+  h1, h2, h3 { font-family: "Lilita One", "Epilogue", sans-serif; font-weight: 400; }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 16px 28px; position: sticky; top: 0; z-index: 5;
-    background: var(--pink); border-bottom: 4px solid var(--ink);
+    padding: 18px 30px; position: sticky; top: 0; z-index: 5;
+    background: radial-gradient(120% 220% at 15% -40%, #ff86bf 0%, var(--pink) 55%, #e63d87 100%);
+    box-shadow: var(--glow);
   }
   header .brand { display: flex; align-items: center; gap: 12px; }
   header .brand .mark {
-    width: 40px; height: 40px; display: grid; place-items: center; font-size: 20px;
-    background: var(--lime); border: 3px solid var(--ink); border-radius: 999px; color: var(--ink);
+    width: 42px; height: 42px; display: grid; place-items: center; font-size: 20px;
+    background: #fff; border-radius: 999px; color: var(--pink); box-shadow: 0 4px 10px rgba(0,0,0,.12);
   }
-  header h1 { font-size: 24px; margin: 0; font-weight: 700; font-style: italic; color: var(--cream); letter-spacing: .01em; }
-  header .sub { color: var(--cream); opacity: .9; font-size: 12px; font-weight: 600; }
-  main { padding: 28px; max-width: 1200px; margin: 0 auto; display: grid; gap: 26px; }
+  header h1 { font-size: 26px; margin: 0; font-weight: 400; color: #fff; letter-spacing: .02em; text-shadow: 0 2px 0 rgba(0,0,0,.08); }
+  header .sub { color: #fff; opacity: .95; font-size: 12px; font-weight: 600; }
+  main { padding: 30px; max-width: 1200px; margin: 0 auto; display: grid; gap: 26px; }
   .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
   .panel {
-    background: var(--paper); border: 3px solid var(--ink); border-radius: var(--radius);
-    overflow: hidden; box-shadow: 6px 6px 0 var(--ink);
+    background: var(--paper); border: none; border-radius: var(--radius);
+    overflow: hidden; box-shadow: 0 10px 30px -16px rgba(50, 32, 92, .25);
   }
-  .panel .panel-body { padding: 20px 22px; overflow-x: auto; }
+  .panel .panel-body { padding: 22px 24px; overflow-x: auto; }
   .panel h2 {
-    font-size: 19px; font-weight: 700; font-style: italic; color: var(--cream); margin: 0;
-    padding: 12px 22px; display: flex; align-items: center; gap: 8px; border-bottom: 3px solid var(--ink);
+    font-size: 20px; font-weight: 400; color: var(--navy); margin: 0;
+    padding: 16px 24px; display: flex; align-items: center; gap: 8px;
   }
-  .panel.pink h2 { background: var(--pink); }
-  .panel.blue h2 { background: var(--blue); }
-  .panel.purple h2 { background: var(--purple); color: var(--lime); }
+  .panel.pink h2 { background: linear-gradient(135deg, var(--pink-pale), var(--pink-soft)); }
+  .panel.blue h2 { background: linear-gradient(135deg, #e8fbf8, #c8f3ec); }
+  .panel.purple h2 { background: linear-gradient(135deg, #f1effa, #e3defa); }
   @media (max-width: 480px) {
-    header { padding: 14px 16px; }
+    header { padding: 14px 18px; }
     main { padding: 16px; gap: 20px; }
     input[type=text], input[type=email] { width: 100%; }
   }
   button {
-    background: var(--lime); color: var(--ink);
-    border: 2.5px solid var(--ink); border-radius: 999px; padding: 10px 20px; font: inherit; font-size: 13.5px;
-    cursor: pointer; font-weight: 700; box-shadow: 4px 4px 0 var(--ink);
-    transition: transform .1s ease, box-shadow .1s ease;
+    background: var(--teal); color: #fff;
+    border: none; border-radius: 999px; padding: 11px 22px; font: inherit; font-size: 13.5px;
+    cursor: pointer; font-weight: 700; box-shadow: 0 8px 18px -8px rgba(11, 146, 126, .55);
+    transition: transform .12s ease, box-shadow .12s ease, filter .12s ease;
   }
-  button:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink); }
-  button:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--ink); }
-  button.secondary { background: var(--cream); color: var(--ink); }
-  button#tickBtn { background: var(--pink); color: #fff; }
-  button:disabled { opacity: .55; cursor: not-allowed; transform: none; box-shadow: 4px 4px 0 var(--ink); }
+  button:hover:not(:disabled) { filter: brightness(1.05); transform: translateY(-1px); }
+  button:active:not(:disabled) { transform: translateY(1px); filter: brightness(.97); }
+  button.secondary { background: #fff; color: var(--teal-deep); border: 2px solid var(--teal); box-shadow: none; }
+  button#tickBtn { background: var(--navy); box-shadow: 0 8px 18px -8px rgba(0, 0, 0, .35); }
+  button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
   input[type=text], input[type=email] {
-    background: var(--cream); border: 2.5px solid var(--ink); color: var(--ink); border-radius: 999px;
-    padding: 9px 16px; font: inherit; font-size: 13.5px; outline-offset: 2px; width: 230px;
+    background: var(--pink-pale); border: 2px solid var(--pink-soft); color: var(--ink); border-radius: 999px;
+    padding: 10px 18px; font: inherit; font-size: 13.5px; outline-offset: 2px; width: 230px;
   }
-  input:focus { outline: 3px solid var(--blue); }
+  input:focus { outline: 3px solid var(--teal); border-color: transparent; }
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th {
     text-align: left; color: var(--muted); font-weight: 700; padding: 8px 12px;
-    border-bottom: 2px solid var(--ink); font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+    border-bottom: 2px solid var(--pink-pale); font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
   }
-  td { padding: 10px 12px; border-bottom: 1px solid #f1e6d2; vertical-align: top; }
+  td { padding: 11px 12px; border-bottom: 1px solid #f8eef3; vertical-align: top; }
   tr.clickable { cursor: pointer; transition: background .12s ease; }
-  tr.clickable:hover td { background: #fff8ec; }
+  tr.clickable:hover td { background: var(--pink-pale); }
   .pill {
-    display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 11px; font-weight: 700;
-    letter-spacing: .02em; border: 1.5px solid var(--ink);
+    display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    letter-spacing: .02em;
   }
   .pill.ACTIVE, .pill.CONFIRMED, .pill.OK { background: var(--good-bg); color: var(--good-ink); }
   .pill.SUMMARISED, .pill.QUEUED, .pill.OFFERED { background: var(--info-bg); color: var(--info-ink); }
@@ -94,31 +98,31 @@
   .muted { color: var(--muted); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   #toast {
-    position: fixed; bottom: 24px; right: 24px; background: var(--ink); color: var(--cream);
-    padding: 12px 18px; border-radius: 14px; max-width: 420px; display: none; z-index: 20;
-    box-shadow: 4px 4px 0 var(--pink); font-weight: 600;
+    position: fixed; bottom: 24px; right: 24px; background: #fff; color: var(--navy);
+    padding: 14px 20px; border-radius: 16px; max-width: 420px; display: none; z-index: 20;
+    box-shadow: var(--glow); font-weight: 600;
   }
   #toast.show { display: block; }
-  .msg { border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--cream); }
+  .msg { border: none; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; background: #fbf6fa; }
   .msg .meta { color: var(--muted); font-size: 11px; margin-bottom: 4px; font-weight: 600; }
-  .msg.outbound { border-left: 6px solid var(--blue); }
-  .msg.inbound { border-left: 6px solid var(--green); }
+  .msg.outbound { border-left: 5px solid var(--teal); }
+  .msg.inbound { border-left: 5px solid var(--pink); }
   .msg pre { white-space: pre-wrap; margin: 6px 0 0; font-family: inherit; font-size: 13px; }
   .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(22, 22, 22, .55); display: none;
+    position: fixed; inset: 0; background: rgba(50, 32, 92, .4); display: none;
     align-items: flex-start; justify-content: center; padding: 40px 20px; overflow: auto; z-index: 10;
   }
   .modal-backdrop.show { display: flex; }
   .modal {
-    background: var(--paper); border: 3px solid var(--ink); border-radius: 20px; padding: 24px;
-    max-width: 800px; width: 100%; box-shadow: 8px 8px 0 var(--pink);
+    background: var(--paper); border: none; border-radius: 26px; padding: 26px;
+    max-width: 800px; width: 100%; box-shadow: 0 30px 70px -20px rgba(50, 32, 92, .5);
   }
-  .modal h2 { color: var(--ink); font-style: italic; padding: 0; border: none; background: none; }
+  .modal h2 { color: var(--navy); padding: 0; background: none; }
   .modal .close { float: right; }
   .empty { color: var(--muted); padding: 10px 0; font-weight: 600; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .stat { background: var(--cream); border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; }
-  .stat .n { font-size: 20px; font-weight: 700; color: var(--pink-deep); }
+  .stat { background: var(--pink-pale); border: none; border-radius: 14px; padding: 12px 14px; }
+  .stat .n { font-size: 20px; font-weight: 700; color: var(--pink); font-family: "Epilogue", sans-serif; }
   .stat .l { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 700; }
 </style>
 </head>
@@ -128,7 +132,7 @@
     <div class="mark">★</div>
     <div>
       <h1>glowleaf</h1>
-      <div class="sub">creator-outreach, popped off</div>
+      <div class="sub">creator outreach, made effortless</div>
     </div>
   </div>
   <div class="row">
