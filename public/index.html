@@ -6,160 +6,167 @@
 <title>Glowleaf ✨ Operator Dashboard</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;0,9..144,900;1,9..144,600&family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
+  /* Palette pulled straight from drinkpoppi.com's own CSS: hot pink header,
+     lime, sky blue, deep purple, green, cream — flat blocks, no gradients. */
   :root {
-    --bg-a: #ffe3f1; --bg-b: #e6e3ff; --bg-c: #fff3da;
-    --panel: #ffffff; --panel-edge: #ffd6ec; --text: #5b3b63; --muted: #a480ab;
-    --accent: #ff5ca8; --accent-ink: #ffffff; --accent2: #7c6cff;
-    --good: #19b37a; --good-bg: #d7f9e9; --warn: #e08a00; --warn-bg: #fff1cf;
-    --bad: #e23f73; --bad-bg: #ffe0ec;
-    --radius: 20px;
-    --shadow: 0 10px 28px -10px rgba(214, 90, 160, .35);
+    --cream: #fff3e3; --paper: #ffffff; --ink: #161616; --muted: #6b6558;
+    --pink: #ec008c; --pink-deep: #a3005f;
+    --lime: #e3f205; --blue: #00aeef; --purple: #440099; --green: #27c93f; --orange: #ff6a1a;
+    --good: #1a7a2e; --bad: var(--pink-deep);
+    --good-bg: var(--lime); --good-ink: #163a00;
+    --info-bg: var(--blue); --info-ink: #ffffff;
+    --bad-bg: var(--pink); --bad-ink: #ffffff;
+    --warn-bg: var(--orange); --warn-ink: #2b1400;
+    --radius: 18px;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; color: var(--text);
-    font: 15px/1.5 "Quicksand", -apple-system, BlinkMacSystemFont, sans-serif;
-    background:
-      radial-gradient(900px 500px at 8% -5%, var(--bg-c) 0%, transparent 60%),
-      radial-gradient(1000px 600px at 110% 10%, var(--bg-b) 0%, transparent 55%),
-      linear-gradient(180deg, var(--bg-a) 0%, #fdf0ff 45%, #fff9ef 100%);
+    margin: 0; color: var(--ink); background: var(--cream);
+    font: 15px/1.5 "Poppins", -apple-system, BlinkMacSystemFont, sans-serif;
     min-height: 100vh;
   }
-  h1, h2, h3 { font-family: "Baloo 2", "Quicksand", sans-serif; }
+  h1, h2, h3 { font-family: "Fraunces", Georgia, serif; }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 16px 26px; position: sticky; top: 0; z-index: 5;
-    background: rgba(255, 246, 251, .85); backdrop-filter: blur(6px);
-    border-bottom: 3px dashed #ffc2e2;
+    padding: 16px 28px; position: sticky; top: 0; z-index: 5;
+    background: var(--pink); border-bottom: 4px solid var(--ink);
   }
-  header .brand { display: flex; align-items: center; gap: 10px; }
+  header .brand { display: flex; align-items: center; gap: 12px; }
   header .brand .mark {
-    width: 38px; height: 38px; display: grid; place-items: center; font-size: 20px;
-    background: linear-gradient(135deg, #ff9ecb, #ffd27a); border-radius: 14px;
-    box-shadow: var(--shadow); transform: rotate(-6deg);
+    width: 40px; height: 40px; display: grid; place-items: center; font-size: 20px;
+    background: var(--lime); border: 3px solid var(--ink); border-radius: 999px; color: var(--ink);
   }
-  header h1 { font-size: 20px; margin: 0; font-weight: 700; color: #c4367e; letter-spacing: .01em; }
-  header .sub { color: var(--muted); font-size: 12px; font-weight: 600; }
-  main { padding: 26px; max-width: 1200px; margin: 0 auto; display: grid; gap: 24px; }
+  header h1 { font-size: 24px; margin: 0; font-weight: 700; font-style: italic; color: var(--cream); letter-spacing: .01em; }
+  header .sub { color: var(--cream); opacity: .9; font-size: 12px; font-weight: 600; }
+  main { padding: 28px; max-width: 1200px; margin: 0 auto; display: grid; gap: 26px; }
   .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
   .panel {
-    background: var(--panel); border: 2px solid var(--panel-edge); border-radius: var(--radius);
-    padding: 20px 22px; box-shadow: var(--shadow); overflow-x: auto;
+    background: var(--paper); border: 3px solid var(--ink); border-radius: var(--radius);
+    overflow: hidden; box-shadow: 6px 6px 0 var(--ink);
   }
+  .panel .panel-body { padding: 20px 22px; overflow-x: auto; }
+  .panel h2 {
+    font-size: 19px; font-weight: 700; font-style: italic; color: var(--cream); margin: 0;
+    padding: 12px 22px; display: flex; align-items: center; gap: 8px; border-bottom: 3px solid var(--ink);
+  }
+  .panel.pink h2 { background: var(--pink); }
+  .panel.blue h2 { background: var(--blue); }
+  .panel.purple h2 { background: var(--purple); color: var(--lime); }
   @media (max-width: 480px) {
     header { padding: 14px 16px; }
-    main { padding: 16px; gap: 18px; }
+    main { padding: 16px; gap: 20px; }
     input[type=text], input[type=email] { width: 100%; }
   }
-  .panel h2 {
-    font-size: 17px; font-weight: 700; color: #c4367e; margin: 0 0 14px;
-    display: flex; align-items: center; gap: 8px;
-  }
   button {
-    background: linear-gradient(135deg, var(--accent), #ff8fc4); color: var(--accent-ink);
-    border: none; border-radius: 999px; padding: 10px 20px; font: inherit; font-size: 13.5px;
-    cursor: pointer; font-weight: 700; box-shadow: 0 6px 0 #d63d8c, var(--shadow);
-    transition: transform .12s ease, box-shadow .12s ease;
+    background: var(--lime); color: var(--ink);
+    border: 2.5px solid var(--ink); border-radius: 999px; padding: 10px 20px; font: inherit; font-size: 13.5px;
+    cursor: pointer; font-weight: 700; box-shadow: 4px 4px 0 var(--ink);
+    transition: transform .1s ease, box-shadow .1s ease;
   }
-  button:hover:not(:disabled) { transform: translateY(-2px); }
-  button:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 2px 0 #d63d8c; }
-  button.secondary {
-    background: #fff; color: #c4367e; border: 2px solid #ffc2e2;
-    box-shadow: 0 4px 0 #ffd6ec;
-  }
-  button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+  button:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink); }
+  button:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--ink); }
+  button.secondary { background: var(--cream); color: var(--ink); }
+  button#tickBtn { background: var(--pink); color: #fff; }
+  button:disabled { opacity: .55; cursor: not-allowed; transform: none; box-shadow: 4px 4px 0 var(--ink); }
   input[type=text], input[type=email] {
-    background: #fff7fb; border: 2px solid #ffd6ec; color: var(--text); border-radius: 999px;
+    background: var(--cream); border: 2.5px solid var(--ink); color: var(--ink); border-radius: 999px;
     padding: 9px 16px; font: inherit; font-size: 13.5px; outline-offset: 2px; width: 230px;
   }
-  input:focus { outline: 2px solid var(--accent2); }
+  input:focus { outline: 3px solid var(--blue); }
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th {
-    text-align: left; color: #c98ac0; font-weight: 700; padding: 8px 12px;
-    border-bottom: 2px solid #ffe3f1; font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+    text-align: left; color: var(--muted); font-weight: 700; padding: 8px 12px;
+    border-bottom: 2px solid var(--ink); font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
   }
-  td { padding: 10px 12px; border-bottom: 1px solid #fff0f8; vertical-align: top; }
+  td { padding: 10px 12px; border-bottom: 1px solid #f1e6d2; vertical-align: top; }
   tr.clickable { cursor: pointer; transition: background .12s ease; }
-  tr.clickable:hover td { background: #fff4fa; }
+  tr.clickable:hover td { background: #fff8ec; }
   .pill {
     display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 11px; font-weight: 700;
-    letter-spacing: .02em;
+    letter-spacing: .02em; border: 1.5px solid var(--ink);
   }
-  .pill.ACTIVE, .pill.CONFIRMED, .pill.OK { background: var(--good-bg); color: var(--good); }
-  .pill.SUMMARISED, .pill.QUEUED, .pill.OFFERED { background: #e6e3ff; color: var(--accent2); }
-  .pill.HALTED, .pill.DECLINED, .pill.BLOCKED, .pill.FAILED { background: var(--bad-bg); color: var(--bad); }
-  .pill.NO_RESPONSE, .pill.CLARIFYING, .pill.COUNTERED, .pill.PENDING, .pill.SENDING { background: var(--warn-bg); color: var(--warn); }
+  .pill.ACTIVE, .pill.CONFIRMED, .pill.OK { background: var(--good-bg); color: var(--good-ink); }
+  .pill.SUMMARISED, .pill.QUEUED, .pill.OFFERED { background: var(--info-bg); color: var(--info-ink); }
+  .pill.HALTED, .pill.DECLINED, .pill.BLOCKED, .pill.FAILED { background: var(--bad-bg); color: var(--bad-ink); }
+  .pill.NO_RESPONSE, .pill.CLARIFYING, .pill.COUNTERED, .pill.PENDING, .pill.SENDING { background: var(--warn-bg); color: var(--warn-ink); }
   .muted { color: var(--muted); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   #toast {
-    position: fixed; bottom: 24px; right: 24px; background: #fff; border: 2px solid #ffc2e2;
-    padding: 12px 18px; border-radius: 16px; max-width: 420px; display: none; z-index: 20;
-    box-shadow: var(--shadow); font-weight: 600;
+    position: fixed; bottom: 24px; right: 24px; background: var(--ink); color: var(--cream);
+    padding: 12px 18px; border-radius: 14px; max-width: 420px; display: none; z-index: 20;
+    box-shadow: 4px 4px 0 var(--pink); font-weight: 600;
   }
   #toast.show { display: block; }
-  .msg { border: 2px solid #ffe3f1; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; background: #fffbfd; }
+  .msg { border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--cream); }
   .msg .meta { color: var(--muted); font-size: 11px; margin-bottom: 4px; font-weight: 600; }
-  .msg.outbound { border-left: 5px solid var(--accent2); }
-  .msg.inbound { border-left: 5px solid var(--good); }
+  .msg.outbound { border-left: 6px solid var(--blue); }
+  .msg.inbound { border-left: 6px solid var(--green); }
   .msg pre { white-space: pre-wrap; margin: 6px 0 0; font-family: inherit; font-size: 13px; }
   .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(90, 40, 70, .35); display: none;
+    position: fixed; inset: 0; background: rgba(22, 22, 22, .55); display: none;
     align-items: flex-start; justify-content: center; padding: 40px 20px; overflow: auto; z-index: 10;
   }
   .modal-backdrop.show { display: flex; }
   .modal {
-    background: #fff; border: 3px solid #ffd6ec; border-radius: 24px; padding: 24px;
-    max-width: 800px; width: 100%; box-shadow: 0 24px 60px -16px rgba(140, 50, 100, .4);
+    background: var(--paper); border: 3px solid var(--ink); border-radius: 20px; padding: 24px;
+    max-width: 800px; width: 100%; box-shadow: 8px 8px 0 var(--pink);
   }
+  .modal h2 { color: var(--ink); font-style: italic; padding: 0; border: none; background: none; }
   .modal .close { float: right; }
   .empty { color: var(--muted); padding: 10px 0; font-weight: 600; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .stat { background: #fff6fb; border: 2px solid #ffe3f1; border-radius: 14px; padding: 12px 14px; }
-  .stat .n { font-size: 20px; font-weight: 700; color: #c4367e; }
+  .stat { background: var(--cream); border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; }
+  .stat .n { font-size: 20px; font-weight: 700; color: var(--pink-deep); }
   .stat .l { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 700; }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <div class="mark">🌸</div>
+    <div class="mark">★</div>
     <div>
-      <h1>Glowleaf</h1>
-      <div class="sub">your cute lil creator-outreach helper ✨</div>
+      <h1>glowleaf</h1>
+      <div class="sub">creator-outreach, popped off</div>
     </div>
   </div>
   <div class="row">
     <button class="secondary" id="refreshBtn">↻ Refresh</button>
-    <button id="tickBtn">💌 Run tick now</button>
+    <button id="tickBtn">Run tick now</button>
   </div>
 </header>
 <main>
-  <section class="panel">
-    <h2>🎀 Upload roster</h2>
-    <div class="row">
-      <input type="email" id="uploaderInput" placeholder="uploader email (optional)" />
-      <input type="file" id="fileInput" accept=".xlsx,.xls" />
-      <button id="uploadBtn">Validate &amp; ingest</button>
+  <section class="panel blue">
+    <h2>Upload roster</h2>
+    <div class="panel-body">
+      <div class="row">
+        <input type="email" id="uploaderInput" placeholder="uploader email (optional)" />
+        <input type="file" id="fileInput" accept=".xlsx,.xls" />
+        <button id="uploadBtn">Validate &amp; ingest</button>
+      </div>
+      <div id="uploadResult" style="margin-top:10px;"></div>
     </div>
-    <div id="uploadResult" style="margin-top:10px;"></div>
   </section>
 
-  <section class="panel">
-    <h2>🌈 Runs</h2>
-    <table id="runsTable">
-      <thead><tr><th>Run</th><th>Uploader</th><th>Status</th><th>Phases</th><th>Created</th></tr></thead>
-      <tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
-    </table>
+  <section class="panel pink">
+    <h2>Runs</h2>
+    <div class="panel-body">
+      <table id="runsTable">
+        <thead><tr><th>Run</th><th>Uploader</th><th>Status</th><th>Phases</th><th>Created</th></tr></thead>
+        <tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
   </section>
 
-  <section class="panel">
-    <h2>💌 Recent outbox</h2>
-    <table id="outboxTable">
-      <thead><tr><th>Kind</th><th>To</th><th>Subject</th><th>Status</th><th>Sent</th></tr></thead>
-      <tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
-    </table>
+  <section class="panel purple">
+    <h2>Recent outbox</h2>
+    <div class="panel-body">
+      <table id="outboxTable">
+        <thead><tr><th>Kind</th><th>To</th><th>Subject</th><th>Status</th><th>Sent</th></tr></thead>
+        <tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
   </section>
 </main>
 
@@ -196,7 +203,7 @@ const fmt = (d) => d ? new Date(d).toLocaleString() : "—";
 function toast(msg, isError) {
   const t = $("#toast");
   t.textContent = msg;
-  t.style.borderColor = isError ? "var(--bad)" : "var(--border)";
+  t.style.boxShadow = isError ? "4px 4px 0 var(--pink)" : "4px 4px 0 var(--lime)";
   t.classList.add("show");
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.remove("show"), 5000);
@@ -220,7 +227,7 @@ async function loadOverview() {
   try {
     const { runs } = await api("/api/dashboard/overview");
     if (runs.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty">No runs yet — upload a roster above to get this party started! 🎉</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">No runs yet — upload a roster above to pop things off.</td></tr>`;
       return;
     }
     tbody.innerHTML = runs.map((r) => `
@@ -244,7 +251,7 @@ async function loadOutbox() {
   try {
     const { outbox } = await api("/api/dashboard/outbox");
     if (outbox.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty">Nothing sent yet — quiet and cozy in here. 🌙</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">Nothing sent yet.</td></tr>`;
       return;
     }
     tbody.innerHTML = outbox.map((o) => `
