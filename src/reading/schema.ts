@@ -37,6 +37,15 @@ export const SIGNAL_VALUES = [
 ] as const;
 export const LANGUAGE_VALUES = ["en", "hi", "hinglish", "other"] as const;
 
+// Mirrors reconcile.ts's ACCEPTANCE_WORDS: a bare AGREES_TO_OFFER (no held
+// candidate) must be backed by evidence that actually reads as acceptance,
+// not any real substring the model chose to quote. Without this, a reading
+// could claim AGREES_TO_OFFER and cite innocuous real text as "evidence"
+// (the substring check alone can't tell the two apart), which would let
+// decide() confirm a deal the creator never actually agreed to.
+const ACCEPTANCE_WORDS_RE = /\b(yes|yep|yeah|accept(ed)?|confirmed?|done|deal|agreed|works for me|i'?m in|haan|theek hai|pakka)\b/i;
+const MIN_EVIDENCE_LENGTH = 2;
+
 export interface RawModelOutput {
   fee_stance: unknown;
   amount_candidate_id: unknown;
@@ -94,6 +103,16 @@ export function validateModelOutput(raw: unknown, candidates: AmountCandidate[],
 
   if (r.evidence.trim() !== "" && !normalize(cleanText).includes(normalize(r.evidence))) {
     return { ok: false, reason: "evidence is not a substring of clean_text" };
+  }
+
+  // A bare acceptance (no restated figure) is only as trustworthy as the
+  // evidence behind it — require it to actually look like acceptance, with
+  // some minimum substance, rather than any real-but-unrelated quote.
+  if (r.fee_stance === "AGREES_TO_OFFER" && r.amount_candidate_id === null) {
+    const evidence = r.evidence.trim();
+    if (evidence.length < MIN_EVIDENCE_LENGTH || !ACCEPTANCE_WORDS_RE.test(evidence)) {
+      return { ok: false, reason: "AGREES_TO_OFFER with no candidate needs evidence that reads as acceptance" };
+    }
   }
 
   return {

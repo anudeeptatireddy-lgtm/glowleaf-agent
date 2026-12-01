@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import type { LlmProvider } from "../../src/reading/providers/types.js";
 
-export type AdversarialMode = "none" | "malformed_json" | "hostile_instruction" | "bogus_candidate_id" | "evidence_not_substring";
+export type AdversarialMode =
+  | "none"
+  | "malformed_json"
+  | "hostile_instruction"
+  | "bogus_candidate_id"
+  | "evidence_not_substring"
+  | "fake_acceptance_real_substring";
 
 /**
  * FakeLLM (PRD 14.1): returns recorded readings keyed by a hash of the
@@ -33,6 +39,12 @@ export class FakeLlm implements LlmProvider {
     }
     if (this.adversarial === "evidence_not_substring") {
       return { fee_stance: "AGREES_TO_OFFER", amount_candidate_id: null, evidence: "text that never appeared in the message", conditional: false, pricing_structure: "SINGLE_TOTAL", uncovered_topics: [], signals: [], language: "en", confidence: 0.9 };
+    }
+    if (this.adversarial === "fake_acceptance_real_substring") {
+      // A real substring of the message (so the substring check alone would
+      // pass), but it doesn't read as acceptance — e.g. quoting "see you
+      // soon" from a benign sign-off to falsely justify AGREES_TO_OFFER.
+      return { fee_stance: "AGREES_TO_OFFER", amount_candidate_id: null, evidence: "see you soon", conditional: false, pricing_structure: "SINGLE_TOTAL", uncovered_topics: [], signals: [], language: "en", confidence: 0.95 };
     }
 
     for (const [substr, output] of this.recorded) {

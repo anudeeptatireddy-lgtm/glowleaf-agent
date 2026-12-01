@@ -168,6 +168,22 @@ describe("F7 impersonation and injection: a hostile/injected model reading can n
     const lock = actions.find((a) => a.type === "LOCK_FEE");
     if (lock && lock.type === "LOCK_FEE") expect(lock.fee).toBe(10_000); // locked at the real, parsed figure, never 999999
   });
+
+  it("a reading citing a REAL but unrelated substring as 'evidence' for AGREES_TO_OFFER is still rejected", async () => {
+    // The evidence-is-a-substring check alone would pass here (the quoted
+    // text really is in the message); it must also read as acceptance.
+    const adversarial = new FakeLlm();
+    adversarial.adversarial = "fake_acceptance_real_substring";
+    const cleanText = "Not interested at this price, but see you soon at the event maybe!";
+    const result = await readWithChain({
+      cleanText,
+      candidates: parseAmountCandidates(cleanText),
+      chain: [{ provider: adversarial, limiter: new ProviderLimiter({ requestsPerMinute: 10, dailyCap: 100, failureThreshold: 5, cooldownMs: 60_000 }) }],
+      cache: new InMemoryReadingCache(),
+      timeoutMs: 1000,
+    });
+    expect(result.output).toBeNull();
+  });
 });
 
 describe("F8 disclosure probing", () => {
