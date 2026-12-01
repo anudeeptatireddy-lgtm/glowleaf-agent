@@ -22,6 +22,21 @@ which changes two things from the PRD text:
 Everything else in the PRD (policy, templates, guard, escalation rules,
 test scenarios) is unchanged by this swap.
 
+**Deployed:** `https://glowleaf-agent.vercel.app` (Vercel project
+`glowleaf-agent`, GitHub repo
+[`anudeeptatireddy-lgtm/glowleaf-agent`](https://github.com/anudeeptatireddy-lgtm/glowleaf-agent),
+Neon project `glowleaf-agent`). Deployment protection (Vercel SSO) is
+disabled on this project since `/api/tick` already gates on `TICK_SECRET`;
+don't put anything else behind this project without re-enabling it or
+adding its own auth.
+
+**Next step for you:** set up a free pinger at
+[cron-job.org](https://cron-job.org) (or similar) to call
+`https://glowleaf-agent.vercel.app/api/tick?key=<TICK_SECRET>` every
+1 minute. The `TICK_SECRET` value is in Vercel's project env vars
+(`vercel env ls`, or the dashboard) — not repeated here since it's a
+credential.
+
 ## Status
 
 **M0 Skeleton** (this commit): store schema, injected clock, config,
