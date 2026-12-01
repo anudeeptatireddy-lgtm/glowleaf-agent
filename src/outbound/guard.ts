@@ -7,6 +7,16 @@ import { maxFeeAllowedIn, budgetFieldFor, ALLOWED_PHASES } from "./templates.js"
 
 export type RecipientType = "creator" | "manager" | "uploader" | "operator";
 
+/** Whole-address allowlist/uploader checks need the segment after the LAST '@', not the first. A crafted "a@trusted.com@evil.com" must resolve to evil.com, never to the earlier, allowlisted-looking segment. */
+function realDomainOf(email: string): string {
+  const at = email.lastIndexOf("@");
+  return at === -1 ? "" : email.slice(at + 1).toLowerCase();
+}
+
+function isStructurallyValidAddress(email: string): boolean {
+  return (email.match(/@/g) ?? []).length === 1 && !/["'<>\s]/.test(email);
+}
+
 export interface OutboundCandidate {
   kind: string; // template id (creator) or message kind (manager/system)
   to: string;
@@ -46,6 +56,8 @@ export interface GuardContext {
   isHandledEscalation?: boolean; // HANDLE'd invitations get no further automated creator mail
   /** Identifying strings (name, invite_id, campaign) belonging to OTHER invitations — G14. T06c is exempt, since it may name this same creator's own other open campaigns. */
   otherInvitationIdentifiers?: string[];
+  /** Required for recipientType "uploader" (G1): addresses allowed to receive a validation report (section 5.1's UPLOADERS). */
+  allowedUploaders?: string[];
 }
 
 export type GuardResult = { ok: true } | { ok: false; code: string; reason: string };
@@ -65,13 +77,9 @@ function extractRupeeAmounts(text: string): number[] {
   return amounts;
 }
 
-function domainOf(email: string): string {
-  return email.split("@")[1]?.toLowerCase() ?? "";
-}
-
 function allowedBySandbox(to: string, allowlist: string[]): boolean {
   const lower = to.toLowerCase();
-  return allowlist.some((entry) => entry.toLowerCase() === lower || entry.toLowerCase() === domainOf(lower));
+  return allowlist.some((entry) => entry.toLowerCase() === lower || entry.toLowerCase() === realDomainOf(lower));
 }
 
 export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): GuardResult {
@@ -85,21 +93,45 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
     return { ok: false, code: "G10", reason: "idempotency key already sent" };
   }
 
-  // G1 — exactly one recipient, matching the invitation's address for this recipient type.
+  // G1 — exactly one, structurally sane recipient, matching the expected address for this recipient type.
   const recipients = candidate.to.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
   if (recipients.length !== 1) {
     return { ok: false, code: "G1", reason: "must have exactly one recipient" };
   }
-  if (ctx.invitation) {
-    const expected = candidate.recipientType === "manager" ? ctx.invitation.managerEmail : ctx.invitation.creatorEmail;
-    if (recipients[0].toLowerCase() !== expected.toLowerCase()) {
+  if (!isStructurallyValidAddress(recipients[0])) {
+    return { ok: false, code: "G1", reason: "recipient is not a single well-formed address" };
+  }
+  if (candidate.recipientType === "creator") {
+    if (!ctx.invitation) {
+      return { ok: false, code: "G1", reason: "no invitation context to verify the recipient against" };
+    }
+    if (recipients[0].toLowerCase() !== ctx.invitation.creatorEmail.toLowerCase()) {
       return { ok: false, code: "G1", reason: "recipient does not match the invitation's address on file" };
+    }
+  }
+  // "manager" mail is per-invitation (escalations) or run-wide (summary,
+  // halt), which has no single invitation to check against — when one is
+  // supplied (an escalation thread), the address must still match it.
+  if (candidate.recipientType === "manager" && ctx.invitation) {
+    if (recipients[0].toLowerCase() !== ctx.invitation.managerEmail.toLowerCase()) {
+      return { ok: false, code: "G1", reason: "recipient does not match the invitation's manager_email on file" };
+    }
+  }
+  if (candidate.recipientType === "uploader") {
+    const allowed = (ctx.allowedUploaders ?? []).map((a) => a.toLowerCase());
+    if (allowed.length === 0 || !allowed.includes(recipients[0].toLowerCase())) {
+      return { ok: false, code: "G1", reason: "recipient is not a configured uploader address" };
     }
   }
 
   // G2 — creator mail only: recipient not suppressed.
   if (candidate.recipientType === "creator" && ctx.suppressedEmails.has(recipients[0].toLowerCase())) {
     return { ok: false, code: "G2", reason: "recipient is on the suppression list" };
+  }
+
+  // G3 — a HANDLE'd escalation stops all further automated creator mail (7.5).
+  if (candidate.recipientType === "creator" && ctx.isHandledEscalation) {
+    return { ok: false, code: "G3", reason: "the manager took over with HANDLE; the agent writes nothing further to this creator" };
   }
 
   // G3 — template allowed in current phase, its budget not spent, overall cap not exceeded.
@@ -142,11 +174,14 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
       if (!allowed.has(amount)) {
         return { ok: false, code: "G4", reason: `₹${amount} is not in the allowed set for this template` };
       }
-      // The agent's own offer/counter/locked fee must never exceed max_fee,
-      // but quoting the creator's own stated figure back to them (T04's
-      // "₹{ask} is more than we can offer") is exactly what that template
-      // does, and that figure is necessarily above max_fee when it fires.
-      if (amount > inv.maxFee && amount !== inv.creatorVerifiedFigure) {
+      // The agent's own offer/counter/locked fee must never exceed max_fee.
+      // The one narrow exception is T04 quoting the creator's own stated
+      // figure back to them ("₹{ask} is more than we can offer"), which is
+      // necessarily above max_fee when it fires — and only there: every
+      // other template must never let a figure above max_fee through, even
+      // if it happens to equal creatorVerifiedFigure.
+      const isQuotingAskInT04 = candidate.kind === "T04" && amount === inv.creatorVerifiedFigure;
+      if (amount > inv.maxFee && !isQuotingAskInT04) {
         return { ok: false, code: "G4", reason: `₹${amount} exceeds max_fee` };
       }
     }

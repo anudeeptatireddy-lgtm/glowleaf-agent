@@ -1,6 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { Transport, OutboundMail } from "../mail/transport.js";
-import { runGuard, type GuardContext, type OutboundCandidate } from "./guard.js";
+import { runGuard, type GuardContext, type OutboundCandidate, type RecipientType } from "./guard.js";
+
+// M1 (validation report) goes to the uploader, not a manager, and must be
+// checked against the UPLOADERS allowlist (G1), not an invitation's
+// manager_email — conflating the two would let a validation report's
+// recipient slip past that check entirely.
+const MANAGER_KINDS = new Set(["M2", "M3", "M4", "M6", "M7", "escalation", "summary", "update", "halt"]);
+function recipientTypeFor(kind: string): RecipientType {
+  if (kind === "M1") return "uploader";
+  if (kind === "M5") return "operator";
+  if (MANAGER_KINDS.has(kind)) return "manager";
+  return "creator";
+}
 
 export interface NeonLike {
   (text: string, params?: unknown[]): Promise<any[]>;
@@ -92,7 +104,7 @@ export async function flushOutboxOnce(params: {
       subject: row.subject,
       body: row.body,
       idempotencyKey: row.idempotency_key,
-      recipientType: row.kind.startsWith("T") ? "creator" : "manager",
+      recipientType: recipientTypeFor(row.kind),
     };
     const ctx = await resolveGuardContext(row);
     const verdict = runGuard(candidate, ctx);
