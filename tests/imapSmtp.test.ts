@@ -35,4 +35,19 @@ describe("extractTrustedAuthenticationResults (auth-header spoofing)", () => {
   it("returns undefined when no Authentication-Results header is present at all", () => {
     expect(extractTrustedAuthenticationResults(rawMessage([]), "mx.google.com")).toBeUndefined();
   });
+
+  it("captures a folded (real-world multi-line) header in full, not just its first physical line", () => {
+    // A bare `$` lookahead under the /m flag would stop right after "pass"
+    // on line 1, silently losing the "spf=fail" token folded onto line 2.
+    const raw = rawMessage([
+      "Authentication-Results: mx.google.com;\r\n" +
+        " dkim=pass header.i=@example.com header.s=20230601 header.b=abc123;\r\n" +
+        " spf=fail smtp.mailfrom=riya@example.com;\r\n" +
+        " dmarc=fail (p=REJECT sp=REJECT dis=NONE) header.from=example.com",
+    ]);
+    const result = extractTrustedAuthenticationResults(raw, "mx.google.com");
+    expect(result).toMatch(/dkim=pass/);
+    expect(result).toMatch(/spf=fail/);
+    expect(result).toMatch(/dmarc=fail/);
+  });
 });

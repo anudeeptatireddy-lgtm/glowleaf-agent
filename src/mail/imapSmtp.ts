@@ -45,7 +45,17 @@ const DEFAULT_TRUSTED_AUTHSERV_ID = "mx.google.com";
  */
 export function extractTrustedAuthenticationResults(rawSource: string, trustedAuthservId: string): string | undefined {
   const headerBlock = rawSource.split(/\r?\n\r?\n/)[0] ?? "";
-  const re = /^Authentication-Results:[ \t]*([\s\S]*?)(?=\r?\n(?![ \t])|$)/gim;
+  // The previous version's lookahead used a bare `$`, which under the `m`
+  // flag matches at EVERY line boundary — including a folded continuation
+  // line (one starting with a space/tab, still part of the same header).
+  // That let the lazy capture stop after the header's first physical line
+  // regardless of whether it was actually folded, silently truncating a
+  // real multi-line Authentication-Results header — and a dkim=/spf=/
+  // dmarc= token that happened to land on the cut-off continuation line
+  // would never be seen, a fail-open parser differential. This instead
+  // matches the first line plus zero or more genuine continuation lines
+  // (each required to start with a space or tab), with no bare-$ escape.
+  const re = /^Authentication-Results:[ \t]*(.*(?:\r?\n[ \t].*)*)/gim;
   for (const m of headerBlock.matchAll(re)) {
     const value = m[1].replace(/\r?\n[ \t]+/g, " ").trim();
     const authservId = (/^([^;]+);/.exec(value)?.[1] ?? "").trim().toLowerCase();
