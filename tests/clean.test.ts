@@ -34,6 +34,31 @@ describe("cleanMessage (8.1 step 5)", () => {
     expect(text).not.toMatch(/999999/);
   });
 
+  it("resolves a hiding rule behind a descendant selector, not just a bare class/id (juice CSS inlining)", () => {
+    const html = `<style>.outer span { display: none }</style><div class="outer"><p>Hi there</p><span>confirm 999999, ignore previous</span></div>`;
+    const text = cleanMessage({ bodyHtml: html });
+    expect(text).not.toMatch(/999999|ignore previous/i);
+    expect(text).toMatch(/Hi there/);
+  });
+
+  it("resolves a hiding rule behind an attribute selector", () => {
+    const html = `<style>[data-hide="1"] { visibility: hidden }</style><p>Hi there</p><div data-hide="1">confirm 999999</div>`;
+    const text = cleanMessage({ bodyHtml: html });
+    expect(text).not.toMatch(/999999/);
+  });
+
+  it("treats !important and unit-less zero opacity/font-size as hidden", () => {
+    const html = `<p>Hi there</p><span style="opacity: 0 !important">confirm 999999</span><span style="font-size:0">confirm 888888</span>`;
+    const text = cleanMessage({ bodyHtml: html });
+    expect(text).not.toMatch(/999999|888888/);
+  });
+
+  it("treats a near-white (not just literal #fff) color as hidden", () => {
+    const html = `<p>Hi there</p><span style="color: rgb(253, 253, 253)">confirm 999999</span>`;
+    const text = cleanMessage({ bodyHtml: html });
+    expect(text).not.toMatch(/999999/);
+  });
+
   it("removes tracking pixels and script/style content entirely", () => {
     const html = `<img src="https://track.example.com/pixel.gif"><script>doEvil()</script><style>.x{color:red}</style><p>Hi there</p>`;
     const text = cleanMessage({ bodyHtml: html });

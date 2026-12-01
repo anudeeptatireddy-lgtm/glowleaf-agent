@@ -2,52 +2,91 @@
 // attachments never contribute a fee, approval or instruction (8.1).
 
 import * as cheerio from "cheerio";
+import juice from "juice";
 
 const MAX_LENGTH = 4000;
 
-const WHITE_RE = /^\s*#?(fff|ffffff|white|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))\s*$/i;
+function parseColorToRgb(raw: string): [number, number, number] | null {
+  const v = raw.trim().toLowerCase();
+  if (v === "white") return [255, 255, 255];
+  let m = /^#([0-9a-f]{3})$/.exec(v);
+  if (m) {
+    const [r, g, b] = m[1];
+    return [parseInt(r + r, 16), parseInt(g + g, 16), parseInt(b + b, 16)];
+  }
+  m = /^#([0-9a-f]{6})$/.exec(v);
+  if (m) {
+    const n = m[1];
+    return [parseInt(n.slice(0, 2), 16), parseInt(n.slice(2, 4), 16), parseInt(n.slice(4, 6), 16)];
+  }
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(v);
+  if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+  return null;
+}
 
-/** A real parser, not regex: handles nesting, quote style and malformed
+/** Near-white (not just literally #fff) is hidden-on-white-background text, a common injection trick. */
+function isNearWhite(raw: string): boolean {
+  const rgb = parseColorToRgb(raw);
+  return rgb !== null && rgb.every((c) => c >= 250);
+}
+
+function isZeroish(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  return /^0+(\.0+)?(px|%)?$/.test(raw.trim());
+}
+
+function parseDeclarations(style: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const decl of style.toLowerCase().split(";")) {
+    const idx = decl.indexOf(":");
+    if (idx === -1) continue;
+    const prop = decl.slice(0, idx).trim();
+    // "!important" doesn't change whether the declaration applies here,
+    // only its cascade priority against other rules — which juice has
+    // already resolved into this single inlined style attribute.
+    const value = decl.slice(idx + 1).replace(/!important/g, "").trim();
+    if (prop) out[prop] = value;
+  }
+  return out;
+}
+
+/**
+ * A real parser, not regex: handles nesting, quote style and malformed
  * markup correctly, which a regex-based hidden-element stripper cannot — a
  * crafted nested or oddly-quoted hidden element is exactly how hidden-text
- * prompt injection (12) would bypass a naive stripper. */
+ * prompt injection (12) would bypass a naive stripper.
+ *
+ * `juice` inlines every <style> rule onto the elements it actually matches,
+ * using a real CSS selector engine — not just simple class/id selectors —
+ * so a hiding rule behind a descendant, attribute or compound selector is
+ * resolved the same way a mail client's renderer would resolve it, rather
+ * than being silently missed.
+ */
 function stripHtml(html: string): string {
-  const $ = cheerio.load(html, { xml: false });
+  let inlined = html;
+  try {
+    inlined = juice(html);
+  } catch {
+    // Malformed CSS: fall through on the original markup. <style> content
+    // is removed below regardless, so nothing CSS-only can leak as text;
+    // the residual risk is a hiding rule that needed inlining to resolve,
+    // which this message will carry an unresolved [style]/[class] gap for.
+  }
 
-  // Class/id selectors defined by a <style> block as display:none (common
-  // hidden-text injection pattern: style the hider once, reuse the class) —
-  // read BEFORE removing <style> elements, or there's nothing left to read.
-  const hiddenSelectors: string[] = [];
-  $("style").each((_i, el) => {
-    const css = $(el).text();
-    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const [, selectorList, body] = m;
-      if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(body)) {
-        for (const sel of selectorList.split(",")) {
-          const trimmed = sel.trim();
-          if (/^[.#][\w-]+$/.test(trimmed)) hiddenSelectors.push(trimmed);
-        }
-      }
-    }
-  });
-  if (hiddenSelectors.length > 0) $(hiddenSelectors.join(", ")).remove();
-
+  const $ = cheerio.load(inlined, { xml: false });
   $("script, style, head, template, noscript").remove();
   $("img").remove(); // tracking pixels
 
-  // Inline-styled hidden/invisible elements, parsed per-declaration rather
-  // than matched as a style-attribute substring.
   $("[style]").each((_i, el) => {
-    const style = ($(el).attr("style") ?? "").toLowerCase();
-    const declarations = Object.fromEntries(
-      style.split(";").map((d) => d.split(":").map((p) => p.trim())).filter((p) => p.length === 2),
-    );
+    const declarations = parseDeclarations($(el).attr("style") ?? "");
     const hidden =
       declarations["display"] === "none" ||
       declarations["visibility"] === "hidden" ||
-      declarations["opacity"] === "0" ||
-      /^0(\.0*)?(px)?$/.test(declarations["font-size"] ?? "") ||
-      (declarations["color"] && WHITE_RE.test(declarations["color"]) && !declarations["background-color"]);
+      isZeroish(declarations["opacity"]) ||
+      isZeroish(declarations["font-size"]) ||
+      (declarations["color"] !== undefined &&
+        isNearWhite(declarations["color"]) &&
+        !(declarations["background-color"] && !isNearWhite(declarations["background-color"])));
     if (hidden) $(el).remove();
   });
   $('[hidden], [aria-hidden="true"]').remove();
