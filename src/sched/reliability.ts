@@ -86,6 +86,18 @@ export function isStopCommand(cleanText: string): boolean {
  * verifyManagerCommandSender use (pipeline/verify.ts) — an explicit
  * spf=fail/dmarc=fail with no dkim=pass downgrades an otherwise-matching
  * sender, so a spoofed From can't halt a run as a denial-of-service.
+ *
+ * Deliberately not stricter than that (a security review raised requiring
+ * a *positive* dkim=pass/dmarc=pass instead): that would make the kill
+ * switch non-functional wherever no Authentication-Results header is
+ * present at all — the common case on this plain Gmail IMAP/SMTP design
+ * (13, C16), which has no DKIM/DMARC alignment infrastructure of its own —
+ * and would contradict 7.5's explicit "a STOP in any thread... halts the
+ * run": a deliberately broad, no-questions-asked safety net, not a
+ * thread- or proof-scoped one. A spoofed STOP's worst case is also a
+ * paused run an operator can resume, not a financial or data exposure, so
+ * the same additive-only bar the rest of sender verification uses here is
+ * the consistent choice, not a gap relative to it.
  */
 export async function haltRunForSender(
   client: NeonLike,

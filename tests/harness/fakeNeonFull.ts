@@ -157,6 +157,29 @@ export class FakeNeonFull {
       const run = this.runs.find((r) => r.run_id === runId);
       return run ? [{ status: run.status }] : [];
     }
+    if (t.startsWith("SELECT DISTINCT i.run_id FROM invitations i JOIN runs r")) {
+      const [email] = params as [string];
+      const runIds = new Set(
+        this.invitations
+          .filter((i) => i.manager_email?.toLowerCase() === email)
+          .map((i) => i.run_id)
+          .filter((runId) => {
+            const run = this.runs.find((r) => r.run_id === runId);
+            return run && !["SUMMARISED", "HALTED"].includes(run.status);
+          }),
+      );
+      return [...runIds].map((run_id) => ({ run_id }));
+    }
+    if (t.startsWith("SELECT run_id FROM runs WHERE lower(uploader)")) {
+      const [email] = params as [string];
+      return this.runs.filter((r) => r.uploader.toLowerCase() === email && !["SUMMARISED", "HALTED"].includes(r.status)).map((r) => ({ run_id: r.run_id }));
+    }
+    if (t.startsWith("UPDATE runs SET status = 'HALTED' WHERE run_id")) {
+      const [runId] = params as [string];
+      const run = this.runs.find((r) => r.run_id === runId);
+      if (run && !["SUMMARISED", "HALTED"].includes(run.status)) run.status = "HALTED";
+      return [];
+    }
     if (t.startsWith("SELECT decision FROM escalations WHERE invite_id")) {
       const [inviteId] = params as [string];
       return this.escalations.filter((e) => e.invite_id === inviteId && e.decision === "HANDLE").map((e) => ({ decision: e.decision }));

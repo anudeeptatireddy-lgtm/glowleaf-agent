@@ -155,8 +155,38 @@ unfinished work. `pipelineTick.ts` isn't wired into `api/tick.ts` yet:
 doing that usefully needs a real IMAP/SMTP `Transport` (only `SimMail`
 exists), which is M7's live-smoke-test territory, not M5's.
 
-Milestones M6–M7 (reliability, live smoke test) land in that order per
-PRD section 15; each has its own exit check before the next starts.
+**M6 Reliability** — done: `src/sched/reliability.ts` — the run watchdog
+(130 minutes with no summary sent raises an M5 operator alert), the
+escalation-accounting self-check (every OPEN escalation must have a sent
+M2, or this alerts), and the kill switch (`isStopCommand` + `haltRunForSender`
+— a STOP from an uploader or manager address halts the run(s) it's tied
+to, with the same additive Authentication-Results check as
+`verify.ts` — deliberately not stricter, see its doc comment). Wired an
+`imapHealthy` flag through `processInbound`/`fireDueTimers`: when
+`transport.fetchNew()` itself throws, the regular close timer is
+suppressed (not the hard-SLA force-close, which is an absolute deadline
+regardless of IMAP health) — silence from a dead poller isn't a trustworthy
+non-reply (11.3). Added an "operator" recipient type to the guard (G1 was
+previously unchecked for it). Exit check: `tests/reliability.test.ts`
+(watchdog, escalation accounting, STOP end-to-end through the pipeline,
+spoofed-STOP rejection, IMAP-down suppression). 174 tests total, typecheck
+clean.
+
+Known gaps: the fuller crash-point/chaos matrix (11.2's table, F10) is
+exercised at the level its supporting modules already test (outbox
+exactly-once + reconciliation in M3, tick_lock in M0, per-message
+AGENT_ERROR isolation in M4) rather than as a single SIGKILL-style chaos
+runner; disk-full/DB-locked failure handling isn't separately implemented
+(Neon's managed service makes this a different failure shape than the
+PRD's SQLite-file assumption); a second issue on an already-open
+escalation still doesn't append to the same thread (7.5, carried over
+from M4).
+
+Milestone M7 (live smoke test) is a real Gmail test mailbox against the
+free providers, which this environment can't exercise.
+
+Milestones M0–M6 are built and tested; M7 needs real credentials the
+user must supply.
 
 ## Local setup
 
