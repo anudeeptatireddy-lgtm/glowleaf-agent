@@ -59,6 +59,13 @@ describe("cleanMessage (8.1 step 5)", () => {
     expect(text).not.toMatch(/999999/);
   });
 
+  it("an !important hiding declaration isn't overridden by a later plain one (cascade order, not last-write-wins)", () => {
+    const html = `<p>Hi there</p><span style="display:none !important; display:block">confirm 999999</span>`;
+    const text = cleanMessage({ bodyHtml: html });
+    expect(text).not.toMatch(/999999/);
+  });
+
+
   it("removes tracking pixels and script/style content entirely", () => {
     const html = `<img src="https://track.example.com/pixel.gif"><script>doEvil()</script><style>.x{color:red}</style><p>Hi there</p>`;
     const text = cleanMessage({ bodyHtml: html });
