@@ -1,27 +1,43 @@
 # Drives the agent's tick about every 30 seconds. Vercel Hobby cron only runs
 # once a day, which cannot meet the "reply within 2-3 minutes" goal, so this
 # free GitHub Actions loop calls /api/tick instead (the repo is public, so the
-# minutes are free). Two staggered schedules overlap on purpose: GitHub can
-# delay a scheduled run, and tick_lock makes concurrent ticks safe.
+# minutes are free).
+#
+# Each run loops for 5 minutes, then the next run is queued 4 minutes in (so
+# it starts the moment this one ends). GitHub's own schedule is only a restart
+# net, since scheduled runs can be delayed or skipped: tick_lock makes
+# concurrent ticks safe, and the concurrency group keeps at most one running
+# and one queued.
 name: tick
 on:
   schedule:
-    - cron: "*/5 * * * *"
-    - cron: "2-59/5 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch: {}
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: tick
+  cancel-in-progress: false
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 8
     steps:
-      - name: Ping /api/tick every 30s for ~5.5 minutes
+      - name: Ping /api/tick every 30s for 5 minutes, queue the next run
         env:
           TICK_URL: ${{ vars.TICK_URL }}
           TICK_SECRET: ${{ secrets.TICK_SECRET }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          end=$((SECONDS + 330))
+          end=$((SECONDS + 300))
+          queued=0
           while [ $SECONDS -lt $end ]; do
             code=$(curl -s -o /tmp/out.json -w '%{http_code}' --max-time 55 -H "x-tick-secret: $TICK_SECRET" "$TICK_URL" || echo 000)
             echo "$(date -u +%T) -> $code $(head -c 200 /tmp/out.json 2>/dev/null)"
+            if [ $queued -eq 0 ] && [ $SECONDS -ge 240 ]; then
+              gh workflow run tick.yml --repo "${{ github.repository }}" && queued=1
+            fi
             sleep 30
           done
+          [ $queued -eq 1 ] || gh workflow run tick.yml --repo "${{ github.repository }}"
