@@ -698,6 +698,23 @@ export async function runPipelineTick(params: {
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
   const { processed: messagesProcessed, imapHealthy } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
+  if (!imapHealthy && config.operatorEmail) {
+    // Reading the mailbox failed: replies may be sitting unseen. Tell the
+    // operator (at most once an hour) instead of failing silently (11.3).
+    await enqueueOutbox(client, {
+      inviteId: null,
+      kind: "M5",
+      to: config.operatorEmail,
+      subject: operatorAlertSubject("mailbox unreachable"),
+      body: renderOperatorAlertBody({
+        whatFailed: "The agent could not read the mailbox (IMAP), so creator replies may not be getting answered",
+        since: now.toISOString(),
+        affectedRunsAndInvitations: [],
+        whatAgentIsDoing: "Retrying every tick. Closing invitations as NO_RESPONSE is paused until the mailbox is readable.",
+      }),
+      idempotencyKey: `IMAP_DOWN:${now.toISOString().slice(0, 13)}`,
+    }).catch(() => undefined);
+  }
   const { reminders, closes } = await fireDueTimers(client, now, config, imapHealthy);
   const summarySent = await maybeSendSummary(client, now, config.timers);
   await runWatchdog(client, now, config.operatorEmail);

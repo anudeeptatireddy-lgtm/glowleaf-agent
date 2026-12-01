@@ -274,3 +274,28 @@ describe("pipelineTick integration (M4 steps 3-7)", () => {
     expect(mail.sent.filter((m) => m.subject.includes("[INV-003]")).length).toBe(1);
   });
 });
+
+describe("escalations reach the manager, and replies thread (post-M7 gaps)", () => {
+  it("an extra-term reply emails the manager an M2 brief, records its thread root, and logs the outbound mail", async () => {
+    const { db, mail, clock } = setup();
+    mail.deliver({
+      messageId: "<reply-esc@creator>",
+      inReplyTo: "<t01@agent-domain>",
+      from: "riya@example.com",
+      to: "agent@glowleaf.example",
+      subject: "Re: [INV-001] Glowleaf x Riya: Launch",
+      bodyText: "Happy to do it, but I'd need exclusivity for 6 months and full usage rights.",
+      headers: {},
+      attachments: [],
+    });
+    await runPipelineTick({ client: db.client, transport: mail, clock, config: cfg });
+
+    const m2 = db.outbox.find((o) => o.kind === "M2");
+    expect(m2).toBeTruthy();
+    expect(m2!.to).toBe("manager@example.com");
+    expect(m2!.subject).toContain("INV-001");
+    expect(m2!.status).toBe("SENT");
+    // Everything we sent is now logged, so a reply to it can be matched by header.
+    expect(db.messages.some((m) => m.direction === "outbound" && m.message_id_header === m2!.message_id_header)).toBe(true);
+  });
+});

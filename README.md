@@ -30,7 +30,12 @@ disabled on this project since `/api/tick` already gates on `TICK_SECRET`;
 don't put anything else behind this project without re-enabling it or
 adding its own auth.
 
-**Next step for you:** set up a free pinger at
+**Ticking (done):** `.github/workflows/tick.yml` calls `/api/tick` every 30 seconds
+(GitHub Actions, free on this public repo; Vercel Hobby cron is daily-only).
+It needs the `TICK_SECRET` Actions secret and the `TICK_URL` Actions variable.
+`LLM_CHAIN=none` on Vercel runs the rules-only reader (no model API keys used).
+
+**Superseded next step:** set up a free pinger at
 [cron-job.org](https://cron-job.org) (or similar) to call
 `https://glowleaf-agent.vercel.app/api/tick?key=<TICK_SECRET>` every
 1 minute. The `TICK_SECRET` value is in Vercel's project env vars
