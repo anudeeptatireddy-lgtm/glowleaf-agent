@@ -18,6 +18,10 @@ import { enqueueOutbox, flushOutboxOnce } from "../outbound/outbox.js";
 import { renderSummaryBody, type SummaryLine, type PublicStatus } from "../report/summary.js";
 import { DEFAULT_BUDGETS, type InvitationState, type Phase, type TemplateId } from "../policy/types.js";
 import type { GuardContext, InvitationSnapshot } from "../outbound/guard.js";
+import type { ModelReading } from "../pipeline/reconcile.js";
+import type { AmountCandidate } from "../amounts/parse.js";
+
+export type ModelResolver = (cleanText: string, candidates: AmountCandidate[]) => Promise<ModelReading | null>;
 
 export interface NeonLike {
   (text: string, params?: unknown[]): Promise<any[]>;
@@ -55,7 +59,7 @@ function toInvitationState(row: any): InvitationState {
 }
 
 /** Steps 3-4: fetch replies, dedupe, process each one, apply in one update. */
-export async function processInbound(client: NeonLike, transport: Transport, now: Date): Promise<number> {
+export async function processInbound(client: NeonLike, transport: Transport, now: Date, modelResolver?: ModelResolver): Promise<number> {
   const inbound = await transport.fetchNew();
   let processed = 0;
 
@@ -105,7 +109,7 @@ export async function processInbound(client: NeonLike, transport: Transport, now
     // 3-attempts-then-quarantine design in 8.1 step 1.
     let applied: ReturnType<typeof applyActions>;
     try {
-      const result = processMessage({
+      const result = await processMessage({
         envelope: {
           from: mail.from,
           subject: mail.subject,
@@ -114,7 +118,7 @@ export async function processInbound(client: NeonLike, transport: Transport, now
         },
         invitation,
         creatorEmail: invRow.creator_email,
-        model: null, // rules-only fallback (8.4); the LLM chain lands in M5
+        model: modelResolver ?? null, // rules-only fallback (8.4) when no provider chain is configured
         budgets: DEFAULT_BUDGETS,
       });
       applied = applyActions(invitation, result.actions);
@@ -336,11 +340,13 @@ export async function runPipelineTick(params: {
   transport: Transport;
   clock: Clock;
   config: PipelineTickConfig;
+  /** The LLM chain's resolver (src/reading, M5). Omit to force the rules-only fallback (e.g. in tests). */
+  modelResolver?: ModelResolver;
 }): Promise<PipelineTickResult> {
-  const { client, transport, clock, config } = params;
+  const { client, transport, clock, config, modelResolver } = params;
   const now = clock.now();
 
-  const messagesProcessed = await processInbound(client, transport, now);
+  const messagesProcessed = await processInbound(client, transport, now, modelResolver);
   const { reminders, closes } = await fireDueTimers(client, now, config);
   const summarySent = await maybeSendSummary(client, now, config.timers);
 

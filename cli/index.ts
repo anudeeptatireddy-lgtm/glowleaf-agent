@@ -9,6 +9,8 @@ import { tick } from "../src/sched/tick.js";
 import { SystemClock } from "../src/clock.js";
 import { ingestRun } from "../src/ingest/ingestRun.js";
 import { config } from "../src/config.js";
+import { buildChainFromConfig } from "../src/reading/buildChain.js";
+import { buildPrompt } from "../src/reading/prompt.js";
 
 async function main() {
   const [, , cmd, ...rest] = process.argv;
@@ -51,6 +53,30 @@ async function main() {
       console.log(JSON.stringify(result, null, 2));
       break;
     }
+    case "selftest": {
+      // Calls each configured LLM provider once with a harmless prompt and
+      // reports success/failure (13: "run a startup self-test that calls
+      // each provider once and reports the limits it observes" — rate/quota
+      // limits aren't reliably discoverable from one call, so this reports
+      // reachability and latency; read the provider's dashboard for quotas).
+      const chain = buildChainFromConfig();
+      if (chain.length === 0) {
+        console.log("No LLM provider is configured (check GEMINI_API_KEY/GEMINI_MODEL, GROQ_API_KEY/GROQ_MODEL, LLM_CHAIN).");
+        console.log("This is a safe, supported state: the agent falls back to the rules-only reader (8.4).");
+        break;
+      }
+      const prompt = buildPrompt("Yes, that works for me!", []);
+      for (const { provider } of chain) {
+        const startedAt = Date.now();
+        try {
+          const raw = await provider.call(prompt, config.llmTimeoutS * 1000);
+          console.log(`${provider.name}: OK (${Date.now() - startedAt}ms) — raw keys: ${Object.keys(raw as object).join(", ")}`);
+        } catch (err) {
+          console.log(`${provider.name}: FAILED (${Date.now() - startedAt}ms) — ${(err as Error).message}`);
+        }
+      }
+      break;
+    }
     case "status": {
       const client = sql();
       const runs = await client(
@@ -68,9 +94,9 @@ async function main() {
           "  ingest <file.xlsx> [--uploader <email>]   validate and ingest a roster",
           "  tick                                      run one tick immediately",
           "  status                                    list recent runs",
+          "  selftest                                  call each configured LLM provider once",
           "",
-          "Coming in later milestones: run, halt, resume, simulate,",
-          "export-evidence, suppress, selftest.",
+          "Coming in later milestones: run, halt, resume, simulate, export-evidence, suppress.",
         ].join("\n"),
       );
   }

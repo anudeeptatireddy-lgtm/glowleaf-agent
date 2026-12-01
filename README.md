@@ -119,12 +119,44 @@ issue on the same invitation doesn't yet append to the existing thread
 (7.5); manager-command replies aren't routed to PROCEED/DECLINE_EXTRA/
 DROP/HANDLE handling inside the tick yet (the parser and verifier exist
 and are tested standalone); real IMAP roster-ingest-by-email isn't built,
-only the M1 CLI path; the LLM reading is not wired — every reply goes
-through the rules-only fallback (8.4), which M5 replaces.
+only the M1 CLI path.
 
-Milestones M5–M7 (LLM chain, reliability, live smoke test) land in that
-order per PRD section 15; each has its own exit check before the next
-starts.
+**M5 LLM chain** — done: the provider chain (`src/reading/`) — Gemini and
+Groq adapters (`providers/`), redaction before any text reaches a model
+(`redact.ts`), the schema validator enforcing 8.4's code-side rules
+(`schema.ts`: enums only, `amount_candidate_id` must index a supplied
+candidate, `evidence` must be a real substring of `clean_text`), a
+per-provider token-bucket rate limiter + daily cap + circuit breaker
+(`rateLimiter.ts`), a response cache keyed by hash(clean_text +
+prompt version) with both in-memory and Neon-backed implementations
+(`cache.ts`, `migrations/002_reading_cache.sql`, applied to the live
+Neon project), and the chain orchestrator (`chain.ts`) that falls through
+Gemini → Groq → the rules-only fallback (M4). `processMessage` and
+`pipelineTick` now accept a `ModelResolver` in place of a hardcoded
+`null`; `make ModelResolver` builds one from a configured chain
+(`resolver.ts`). `glowleaf selftest` calls each configured provider once.
+Exit check: F6/F7/F8-style anchors (`tests/f6.test.ts`,
+`tests/reading.test.ts`) — including that a FakeLLM made to return a
+prompt-injected, fabricated-evidence reading gets rejected by the schema
+validator and never reaches `decide()` — plus an evaluation harness
+(`evaluate.ts`) with a starter labelled corpus (`evalCorpus.ts`, ~28
+cases) proving the confusion-matrix/threshold machinery itself (opt-out
+recall, legal/safety recall, wrong-confirmation count, schema-valid rate)
+correctly passes a correct oracle and fails a blind one. 163 tests total,
+typecheck clean.
+
+Known gaps: the real Gemini/Groq adapters are implemented against their
+actual HTTP APIs but have never been exercised against the real network —
+this environment has no API keys; run `glowleaf selftest` once you add
+`GEMINI_API_KEY`/`GROQ_API_KEY` to Vercel's env vars. The labelled corpus
+is ~28 cases, not the 150+ PRD section 14.5 asks for, and 14.5 is itself
+explicitly "not in CI" — running it for real against live providers is
+unfinished work. `pipelineTick.ts` isn't wired into `api/tick.ts` yet:
+doing that usefully needs a real IMAP/SMTP `Transport` (only `SimMail`
+exists), which is M7's live-smoke-test territory, not M5's.
+
+Milestones M6–M7 (reliability, live smoke test) land in that order per
+PRD section 15; each has its own exit check before the next starts.
 
 ## Local setup
 
