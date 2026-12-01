@@ -58,6 +58,8 @@ export interface GuardContext {
   otherInvitationIdentifiers?: string[];
   /** Required for recipientType "uploader" (G1): addresses allowed to receive a validation report (section 5.1's UPLOADERS). */
   allowedUploaders?: string[];
+  /** Required for recipientType "operator" (G1): the configured OPERATOR_EMAIL. */
+  operatorEmail?: string;
 }
 
 export type GuardResult = { ok: true } | { ok: false; code: string; reason: string };
@@ -121,6 +123,11 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
     const allowed = (ctx.allowedUploaders ?? []).map((a) => a.toLowerCase());
     if (allowed.length === 0 || !allowed.includes(recipients[0].toLowerCase())) {
       return { ok: false, code: "G1", reason: "recipient is not a configured uploader address" };
+    }
+  }
+  if (candidate.recipientType === "operator") {
+    if (!ctx.operatorEmail || recipients[0].toLowerCase() !== ctx.operatorEmail.toLowerCase()) {
+      return { ok: false, code: "G1", reason: "recipient is not the configured operator address" };
     }
   }
 

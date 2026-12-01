@@ -188,6 +188,19 @@ export class FakeNeonFull {
     if (t.startsWith("SELECT * FROM runs WHERE status = 'ACTIVE' AND first_send_at")) {
       return this.runs.filter((r) => r.status === "ACTIVE" && r.first_send_at).map((r) => ({ ...r }));
     }
+    if (t.startsWith("SELECT run_id, first_send_at FROM runs WHERE status = 'ACTIVE' AND first_send_at")) {
+      return this.runs
+        .filter((r) => r.status === "ACTIVE" && r.first_send_at)
+        .map((r) => ({ run_id: r.run_id, first_send_at: r.first_send_at }));
+    }
+    if (t.startsWith("SELECT invite_id, reason FROM escalations WHERE status = 'OPEN'")) {
+      return this.escalations.filter((e) => e.status === "OPEN").map((e) => ({ invite_id: e.invite_id, reason: e.reason }));
+    }
+    if (t.startsWith("SELECT 1 FROM outbox WHERE invite_id")) {
+      const [inviteId] = params as [string];
+      const found = this.outbox.some((o) => o.invite_id === inviteId && o.kind === "escalation" && o.status === "SENT");
+      return found ? [{ "?column?": 1 }] : [];
+    }
     if (t.startsWith("INSERT INTO outbox") && t.includes("'summary'")) {
       const [to, body, idempotencyKey] = params as any[];
       if (this.outbox.some((o) => o.idempotency_key === idempotencyKey)) return [];

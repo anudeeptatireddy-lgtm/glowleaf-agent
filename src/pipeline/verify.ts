@@ -13,7 +13,7 @@
 // otherwise-matching sender to unverified. Its absence never weakens the
 // baseline check — it only ever makes verification stricter, never looser.
 
-function explicitAuthFailure(authenticationResults: string | undefined): boolean {
+export function explicitAuthFailure(authenticationResults: string | undefined): boolean {
   if (!authenticationResults) return false;
   const lower = authenticationResults.toLowerCase();
   const dkimPass = /\bdkim=pass\b/.test(lower);

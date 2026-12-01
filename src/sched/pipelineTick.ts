@@ -20,6 +20,9 @@ import { DEFAULT_BUDGETS, type InvitationState, type Phase, type TemplateId } fr
 import type { GuardContext, InvitationSnapshot } from "../outbound/guard.js";
 import type { ModelReading } from "../pipeline/reconcile.js";
 import type { AmountCandidate } from "../amounts/parse.js";
+import { cleanMessage } from "../mail/clean.js";
+import { isStopCommand, haltRunForSender, runWatchdog, checkEscalationAccounting } from "./reliability.js";
+import { HALT_SUBJECT, renderHaltBody } from "../report/manager.js";
 
 export type ModelResolver = (cleanText: string, candidates: AmountCandidate[]) => Promise<ModelReading | null>;
 
@@ -58,9 +61,25 @@ function toInvitationState(row: any): InvitationState {
   };
 }
 
+export interface ProcessInboundResult {
+  processed: number;
+  /** False when transport.fetchNew() itself threw — IMAP down (11.3): "timers keep running, but closing an invitation as NO_RESPONSE is suppressed... because silence cannot be trusted." */
+  imapHealthy: boolean;
+}
+
 /** Steps 3-4: fetch replies, dedupe, process each one, apply in one update. */
-export async function processInbound(client: NeonLike, transport: Transport, now: Date, modelResolver?: ModelResolver): Promise<number> {
-  const inbound = await transport.fetchNew();
+export async function processInbound(
+  client: NeonLike,
+  transport: Transport,
+  now: Date,
+  modelResolver?: ModelResolver,
+): Promise<ProcessInboundResult> {
+  let inbound;
+  try {
+    inbound = await transport.fetchNew();
+  } catch {
+    return { processed: 0, imapHealthy: false };
+  }
   let processed = 0;
 
   for (const mail of inbound) {
@@ -71,6 +90,34 @@ export async function processInbound(client: NeonLike, transport: Transport, now
       [mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.from, mail.to, mail.subject, now.toISOString()],
     );
     if (inserted.length === 0) continue; // already seen this Message-ID (A10)
+
+    // Kill switch (11.4): a STOP from an uploader or manager address halts
+    // the run(s) it's tied to, checked before any thread matching — "in any
+    // thread" (7.5) means this isn't limited to the creator-reply flow.
+    let stoppedRunIds: string[] = [];
+    try {
+      const stopCheckText = cleanMessage({ bodyText: mail.bodyText });
+      if (isStopCommand(stopCheckText)) {
+        stoppedRunIds = await haltRunForSender(client, mail.from, now, mail.headers["authentication-results"]);
+      }
+    } catch {
+      // cleanMessage fails closed on unparseable markup; a STOP that can't
+      // even be read this way falls through to the normal per-message
+      // AGENT_ERROR path below via thread matching, not silently ignored.
+    }
+    if (stoppedRunIds.length > 0) {
+      await enqueueOutbox(client, {
+        inviteId: null,
+        kind: "halt",
+        to: mail.from,
+        subject: HALT_SUBJECT,
+        body: renderHaltBody(mail.from, now.toISOString()),
+        idempotencyKey: `${mail.messageId}:HALT`,
+      });
+      await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
+      processed++;
+      continue;
+    }
 
     const outboundRows = await client(
       `SELECT message_id_header, invite_id FROM messages WHERE direction = 'outbound' AND invite_id IS NOT NULL`,
@@ -208,7 +255,7 @@ export async function processInbound(client: NeonLike, transport: Transport, now
     processed++;
   }
 
-  return processed;
+  return { processed, imapHealthy: true };
 }
 
 function budgetKeyFor(template: TemplateId): string {
@@ -221,7 +268,12 @@ function budgetKeyFor(template: TemplateId): string {
 }
 
 /** Step 5: fire due reminder/close timers for every awaiting invitation. */
-export async function fireDueTimers(client: NeonLike, now: Date, cfg: PipelineTickConfig): Promise<{ reminders: number; closes: number }> {
+export async function fireDueTimers(
+  client: NeonLike,
+  now: Date,
+  cfg: PipelineTickConfig,
+  imapHealthy: boolean,
+): Promise<{ reminders: number; closes: number }> {
   const rows = await client(
     `SELECT i.*, r.first_send_at FROM invitations i JOIN runs r ON r.run_id = i.run_id
      WHERE i.phase IN ('OFFERED','CLARIFYING','COUNTERED') AND i.escalation_open = false AND r.status = 'ACTIVE'`,
@@ -272,7 +324,10 @@ export async function fireDueTimers(client: NeonLike, now: Date, cfg: PipelineTi
       // invitation would make this very send's own budget check see itself
       // as already spent.
       reminders++;
-    } else if (due === "close") {
+    } else if (due === "close" && imapHealthy) {
+      // 11.3: while inbound polling has been failing, a reply may simply not
+      // have arrived yet — closing as NO_RESPONSE here would trust silence
+      // that isn't trustworthy.
       await client(`UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE invite_id = $1`, [row.invite_id, now.toISOString()]);
       closes++;
     }
@@ -346,9 +401,11 @@ export async function runPipelineTick(params: {
   const { client, transport, clock, config, modelResolver } = params;
   const now = clock.now();
 
-  const messagesProcessed = await processInbound(client, transport, now, modelResolver);
-  const { reminders, closes } = await fireDueTimers(client, now, config);
+  const { processed: messagesProcessed, imapHealthy } = await processInbound(client, transport, now, modelResolver);
+  const { reminders, closes } = await fireDueTimers(client, now, config, imapHealthy);
   const summarySent = await maybeSendSummary(client, now, config.timers);
+  await runWatchdog(client, now, config.operatorEmail);
+  await checkEscalationAccounting(client, now, config.operatorEmail);
 
   const flush = await flushOutboxOnce({
     client,
@@ -425,5 +482,6 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
     isHandledEscalation,
     otherInvitationIdentifiers,
     allowedUploaders: config.uploaders,
+    operatorEmail: config.operatorEmail,
   };
 }

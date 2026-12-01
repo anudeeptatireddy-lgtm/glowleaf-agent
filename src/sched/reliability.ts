@@ -5,6 +5,7 @@
 
 import { enqueueOutbox } from "../outbound/outbox.js";
 import { operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
+import { explicitAuthFailure } from "../pipeline/verify.js";
 
 export interface NeonLike {
   (text: string, params?: unknown[]): Promise<any[]>;
@@ -79,10 +80,25 @@ export function isStopCommand(cleanText: string): boolean {
   return STOP_RE.test(cleanText.split("\n")[0] ?? "");
 }
 
-export async function haltRunForSender(client: NeonLike, senderEmail: string, now: Date): Promise<string[]> {
+/**
+ * Honours a STOP only from a sender whose address matches, the same
+ * additive Authentication-Results check verifyCreatorSender/
+ * verifyManagerCommandSender use (pipeline/verify.ts) — an explicit
+ * spf=fail/dmarc=fail with no dkim=pass downgrades an otherwise-matching
+ * sender, so a spoofed From can't halt a run as a denial-of-service.
+ */
+export async function haltRunForSender(
+  client: NeonLike,
+  senderEmail: string,
+  now: Date,
+  authenticationResults?: string,
+): Promise<string[]> {
+  if (explicitAuthFailure(authenticationResults)) return [];
+
   const email = senderEmail.toLowerCase();
   const viaManager = await client(
-    `SELECT DISTINCT run_id FROM invitations WHERE lower(manager_email) = $1`,
+    `SELECT DISTINCT i.run_id FROM invitations i JOIN runs r ON r.run_id = i.run_id
+     WHERE lower(i.manager_email) = $1 AND r.status NOT IN ('SUMMARISED','HALTED')`,
     [email],
   );
   const viaUploader = await client(
@@ -91,7 +107,7 @@ export async function haltRunForSender(client: NeonLike, senderEmail: string, no
   );
   const runIds = [...new Set([...viaManager, ...viaUploader].map((r) => r.run_id))];
   for (const runId of runIds) {
-    await client(`UPDATE runs SET status = 'HALTED' WHERE run_id = $1`, [runId]);
+    await client(`UPDATE runs SET status = 'HALTED' WHERE run_id = $1 AND status NOT IN ('SUMMARISED','HALTED')`, [runId]);
   }
   return runIds;
 }
