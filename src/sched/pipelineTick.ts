@@ -3,9 +3,9 @@
 // transport (PRD section 4, steps 2-7). This is the one module in M4 that
 // trades some of those pieces' unit-level rigor for actually being wired
 // together end to end; see README for the gaps this still leaves (ambiguous
-// thread matches are held, not yet resolved with T06c; LLM reading is not
-// wired — every reply is read by the rules-only fallback, 8.4 — real IMAP
-// roster-ingest-by-email isn't built, only the M1 CLI path).
+// thread matches go to the operator rather than T06c; the LLM chain is
+// wired by runTickOnce, or the rules-only fallback (8.4) when LLM_CHAIN=none;
+// real IMAP roster-ingest-by-email isn't built, only the M1 CLI path).
 
 import type { Clock } from "../clock.js";
 import type { Transport } from "../mail/transport.js";
@@ -13,7 +13,11 @@ import { matchThread } from "../pipeline/threadMatch.js";
 import { processMessage } from "../pipeline/processMessage.js";
 import { applyActions } from "../pipeline/applyActions.js";
 import { dueTimer, hardSlaDue, type TimerConfig } from "./timers.js";
-import { renderCreatorTemplate, renderT01, renderT07, renderT08HoldClause } from "../outbound/templates.js";
+import { renderCreatorTemplate, renderT01, renderT07, renderT08HoldClause, renderT09, renderT10, creatorSubject } from "../outbound/templates.js";
+import { renderEscalationBody, escalationSubject } from "../report/escalation.js";
+import { parseManagerCommand } from "../pipeline/managerCommands.js";
+import { verifyManagerCommandSender } from "../pipeline/verify.js";
+import { COMMAND_HELP_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
 import { enqueueOutbox, flushOutboxOnce } from "../outbound/outbox.js";
 import { renderSummaryBody, type SummaryLine, type PublicStatus } from "../report/summary.js";
 import { DEFAULT_BUDGETS, type InvitationState, type Phase, type TemplateId } from "../policy/types.js";
@@ -61,6 +65,176 @@ function toInvitationState(row: any): InvitationState {
   };
 }
 
+
+function topicLabelFromReason(reason: string | null | undefined): string {
+  const t = (reason ?? "").split(":")[1] ?? reason ?? "that";
+  return t.toLowerCase().replace(/_/g, " ") || "that";
+}
+
+function reasonInWords(reason: string): string {
+  if (reason === "AGENT_ERROR") return "The agent hit an error reading this reply, so it did not respond.";
+  if (reason === "TAX_TERM") return "The creator raised a tax term (GST/TDS/net), which the brief does not cover.";
+  if (reason === "INFO_REQUEST") return "The creator asked a question the agent is not allowed to answer.";
+  if (reason.startsWith("EXTRA_TERM")) return `The creator raised an extra term (${topicLabelFromReason(reason)}) that needs your call.`;
+  return `The reply needs a human decision (${reason.toLowerCase().replace(/[_:]/g, " ")}).`;
+}
+
+/** Opens (at most one) OPEN escalation for an invitation and emails the manager the M2 brief, in a thread whose root we remember. */
+async function openEscalationAndNotify(
+  client: NeonClient,
+  invRow: any,
+  esc: { reason: string; urgent: boolean },
+  creatorWords: string,
+  alreadyTold: "nothing" | "a holding note" | "the offer restated",
+  now: Date,
+): Promise<void> {
+  const ins = await client(
+    `INSERT INTO escalations (invite_id, reason, urgent) VALUES ($1,$2,$3)
+     ON CONFLICT (invite_id) WHERE status = 'OPEN' DO NOTHING RETURNING id`,
+    [invRow.invite_id, esc.reason, esc.urgent],
+  ).catch(() => [] as any[]);
+  if (ins.length === 0) return; // already open: the manager already has the brief (7.5 append is not modeled)
+
+  const position = invRow.locked_fee ?? (invRow.phase === "COUNTERED" ? invRow.max_fee : invRow.standard_fee);
+  const sentAt = invRow.last_outbound_at
+    ? new Date(invRow.last_outbound_at).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" })
+    : "n/a";
+  const body = renderEscalationBody({
+    urgent: esc.urgent,
+    name: invRow.creator_name,
+    creatorId: invRow.creator_id,
+    niche: "n/a",
+    creatorEmail: invRow.creator_email,
+    campaign: invRow.campaign,
+    deliverables: invRow.deliverables,
+    deadline: String(invRow.post_deadline).slice(0, 10),
+    standardFee: invRow.standard_fee,
+    maxFee: invRow.max_fee,
+    position,
+    positionSentAt: sentAt,
+    reasonInWords: reasonInWords(esc.reason),
+    creatorWords,
+    alreadyTold,
+    pendingFee: invRow.pending_fee ?? null,
+    topicLabel: topicLabelFromReason(esc.reason),
+  });
+  const { messageId } = await enqueueOutbox(client, {
+    inviteId: invRow.invite_id,
+    kind: "M2",
+    to: invRow.manager_email,
+    subject: escalationSubject(invRow.invite_id, false),
+    body,
+    idempotencyKey: `${invRow.invite_id}:M2:${ins[0].id}`,
+  });
+  await client(`UPDATE escalations SET thread_root_message_id = $2 WHERE id = $1`, [ins[0].id, messageId]);
+}
+
+type NeonClient = NeonLike;
+
+/**
+ * A reply from an invitation's manager inside its escalation thread (7.5, C13/C14):
+ * PROCEED / DECLINE_EXTRA / DROP / HANDLE on the first line. Returns true when the
+ * message was a manager message (acted on, refused or answered with help), so the
+ * caller does not also treat it as creator mail.
+ */
+async function handleManagerMessage(client: NeonClient, mail: any, now: Date): Promise<boolean> {
+  const escRows = await client(
+    `SELECT e.id, e.invite_id, e.reason, e.thread_root_message_id, i.manager_email
+       FROM escalations e JOIN invitations i ON i.invite_id = e.invite_id
+      WHERE e.status = 'OPEN' AND lower(i.manager_email) = $1`,
+    [String(mail.from).toLowerCase()],
+  );
+  if (escRows.length === 0) return false;
+
+  const ids = [mail.inReplyTo, ...String(mail.references ?? "").split(/\s+/)].filter(Boolean) as string[];
+  const esc = escRows.find((e) => e.thread_root_message_id && ids.includes(e.thread_root_message_id));
+  if (!esc) return false; // not inside an escalation thread: no authority from content alone
+
+  const ok = verifyManagerCommandSender({
+    from: mail.from,
+    managerEmail: esc.manager_email,
+    threadRootMessageId: undefined,
+    inReplyTo: mail.inReplyTo,
+    references: mail.references,
+    escalationThreadRootMessageId: esc.thread_root_message_id,
+    authenticationResults: mail.headers?.["authentication-results"],
+  });
+  if (!ok) return true; // spoofed or off-thread: ignored, recorded
+
+  let text = "";
+  try {
+    text = cleanMessage({ bodyText: mail.bodyText });
+  } catch {
+    text = "";
+  }
+  const cmd = parseManagerCommand(text);
+  if (!cmd) {
+    await enqueueOutbox(client, {
+      inviteId: esc.invite_id,
+      kind: "M7",
+      to: mail.from,
+      subject: `Re: ${escalationSubject(esc.invite_id, false)}`,
+      body: COMMAND_HELP_TEXT,
+      idempotencyKey: `${mail.messageId}:M7`,
+    });
+    return true;
+  }
+
+  const invRows = await client(`SELECT * FROM invitations WHERE invite_id = $1`, [esc.invite_id]);
+  const inv = invRows[0];
+  if (!inv) return true;
+  const topicLabel = topicLabelFromReason(esc.reason);
+  const base = {
+    firstName: inv.creator_name,
+    name: inv.creator_name,
+    campaign: inv.campaign,
+    deliverables: inv.deliverables,
+    deadline: String(inv.post_deadline).slice(0, 10),
+    inviteId: inv.invite_id,
+    topicLabel,
+  };
+  const close = (decision: string) =>
+    client(`UPDATE escalations SET status = 'CLOSED', decision = $2, decided_at = $3 WHERE id = $1`, [esc.id, decision, now.toISOString()]);
+
+  if (cmd === "HANDLE") {
+    // Status stays OPEN ("the status stays ESCALATED", 7.5): decision records it, and the guard stops creator mail.
+    await client(`UPDATE escalations SET decision = 'HANDLE', decided_at = $2 WHERE id = $1`, [esc.id, now.toISOString()]);
+  } else if (cmd === "DROP") {
+    await client(
+      `UPDATE invitations SET phase = 'DECLINED', decline_reason = 'MANAGER_DROP', escalation_open = false, close_at = $2 WHERE invite_id = $1`,
+      [inv.invite_id, now.toISOString()],
+    );
+    await close("DROP");
+  } else if (cmd === "DECLINE_EXTRA") {
+    await client(`UPDATE invitations SET escalation_open = false, pending_fee = NULL WHERE invite_id = $1`, [inv.invite_id]);
+    await close("DECLINE_EXTRA");
+    const r = renderT10({ ...base, offer: String(inv.locked_fee ?? inv.standard_fee) } as any);
+    await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10` });
+  } else if (cmd === "PROCEED") {
+    if (inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
+      await client(
+        `UPDATE invitations SET phase = 'CONFIRMED', locked_fee = pending_fee, pending_fee = NULL, escalation_open = false WHERE invite_id = $1`,
+        [inv.invite_id],
+      );
+      await close("PROCEED");
+      const r = renderT09({ ...base, fee: String(inv.pending_fee) } as any);
+      await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
+    } else {
+      await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
+      await close("PROCEED");
+      await enqueueOutbox(client, {
+        inviteId: inv.invite_id,
+        kind: "T08",
+        to: inv.creator_email,
+        subject: creatorSubject(base as any, true),
+        body: `Hi ${inv.creator_name},\n\n${renderT08HoldClause({ topicLabel })}\n\nTeam Glowleaf`,
+        idempotencyKey: `${inv.invite_id}:T08:mgr`,
+      });
+    }
+  }
+  return true;
+}
+
 export interface ProcessInboundResult {
   processed: number;
   /** False when transport.fetchNew() itself threw — IMAP down (11.3): "timers keep running, but closing an invitation as NO_RESPONSE is suppressed... because silence cannot be trusted." */
@@ -73,6 +247,7 @@ export async function processInbound(
   transport: Transport,
   now: Date,
   modelResolver?: ModelResolver,
+  operatorEmail?: string,
 ): Promise<ProcessInboundResult> {
   let inbound;
   try {
@@ -127,6 +302,17 @@ export async function processInbound(
       continue;
     }
 
+    // A manager's PROCEED / DECLINE_EXTRA / DROP / HANDLE reply inside an escalation thread (7.5).
+    try {
+      if (await handleManagerMessage(client, mail, now)) {
+        await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
+        processed++;
+        continue;
+      }
+    } catch {
+      // Never let a manager-message failure block the rest of the inbox.
+    }
+
     const outboundRows = await client(
       `SELECT message_id_header, invite_id FROM messages WHERE direction = 'outbound' AND invite_id IS NOT NULL`,
       [],
@@ -145,8 +331,25 @@ export async function processInbound(
     );
 
     if (match.kind !== "matched") {
-      // Ambiguous or no open invitation: recorded, not acted on further —
-      // the T06c disambiguation path is a documented gap (see module header).
+      // Ambiguous or no open invitation: recorded, not acted on. An ambiguous
+      // one (several open invitations, no usable thread signal) is a real
+      // creator waiting for an answer, so the operator is told rather than
+      // the reply silently sitting in the table.
+      if (match.kind === "ambiguous" && operatorEmail) {
+        await enqueueOutbox(client, {
+          inviteId: null,
+          kind: "M5",
+          to: operatorEmail,
+          subject: operatorAlertSubject("ambiguous creator reply"),
+          body: renderOperatorAlertBody({
+            whatFailed: `A reply from ${mail.from} could not be tied to one invitation (subject: ${mail.subject})`,
+            since: now.toISOString(),
+            affectedRunsAndInvitations: match.candidateInviteIds,
+            whatAgentIsDoing: "Nothing automatic: the reply was recorded but not answered. Please reply to the creator directly.",
+          }),
+          idempotencyKey: `${mail.messageId}:AMBIGUOUS`,
+        });
+      }
       await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
       continue;
     }
@@ -168,6 +371,7 @@ export async function processInbound(
     // simplified, escalate-on-first-failure version of the fuller
     // 3-attempts-then-quarantine design in 8.1 step 1.
     let applied: ReturnType<typeof applyActions>;
+    let cleanText = "";
     try {
       const result = await processMessage({
         envelope: {
@@ -181,9 +385,11 @@ export async function processInbound(
         model: modelResolver ?? null, // rules-only fallback (8.4) when no provider chain is configured
         budgets: DEFAULT_BUDGETS,
       });
+      cleanText = result.cleanText;
       applied = applyActions(invitation, result.actions);
     } catch {
       await client(`UPDATE invitations SET escalation_open = true, escalation_reason = 'AGENT_ERROR' WHERE invite_id = $1`, [match.inviteId]);
+      await openEscalationAndNotify(client, invRow, { reason: "AGENT_ERROR", urgent: false }, "(the reply could not be read)", "nothing", now).catch(() => undefined);
       await client(`UPDATE messages SET processed_at = $2, invite_id = $3, attempts = attempts + 1 WHERE message_id_header = $1`, [
         mail.messageId,
         now.toISOString(),
@@ -229,16 +435,30 @@ export async function processInbound(
       ]);
     }
 
+    const holdOnly = applied.outboxInstructions.some((i) => i.template === "hold-clause-append");
+    const sendsRealTemplate = applied.outboxInstructions.some((i) => i.template !== "hold-clause-append");
+    const alreadyTold = holdOnly ? "a holding note" : sendsRealTemplate ? "the offer restated" : "nothing";
+    const freshInv = { ...invRow, ...(applied.patch.pendingFee != null ? { pending_fee: applied.patch.pendingFee } : {}) };
     for (const esc of applied.escalationsOpened) {
-      await client(
-        `INSERT INTO escalations (invite_id, reason, urgent) VALUES ($1,$2,$3)
-         ON CONFLICT (invite_id) WHERE status = 'OPEN' DO NOTHING`,
-        [match.inviteId, esc.reason, esc.urgent],
-      ).catch(() => undefined); // best-effort: a second open issue appends to the same thread (7.5), not modeled here yet
+      await openEscalationAndNotify(client, freshInv, esc, cleanText, alreadyTold, now).catch(() => undefined);
     }
 
     for (const instr of applied.outboxInstructions) {
-      if (instr.template === "hold-clause-append") continue; // appended to the next real template, not sent alone here
+      if (instr.template === "hold-clause-append") {
+        // A holding note on its own only when no other creator email carries it.
+        if (sendsRealTemplate) continue;
+        const topic = topicLabelFromReason(String((instr.vars as any)?.topic ?? ""));
+        const n = (invRow.holds_sent ?? 0) + 1;
+        await enqueueOutbox(client, {
+          inviteId: match.inviteId,
+          kind: "T08",
+          to: invRow.creator_email,
+          subject: creatorSubject({ name: invRow.creator_name, campaign: invRow.campaign, inviteId: match.inviteId } as any, true),
+          body: `Hi ${invRow.creator_name},\n\n${renderT08HoldClause({ topicLabel: topic })}\n\nTeam Glowleaf`,
+          idempotencyKey: `${match.inviteId}:T08:${n}`,
+        });
+        continue;
+      }
       const vars = {
         firstName: invRow.creator_name,
         name: invRow.creator_name,
@@ -249,6 +469,11 @@ export async function processInbound(
         ...instr.vars,
       };
       const rendered = renderCreatorTemplate(instr.template as TemplateId, vars as any);
+      const holdInstr = applied.outboxInstructions.find((i) => i.template === "hold-clause-append");
+      if (holdInstr) {
+        const clause = renderT08HoldClause({ topicLabel: topicLabelFromReason(String((holdInstr.vars as any)?.topic ?? "")) });
+        rendered.body = rendered.body.replace(/\n\nTeam Glowleaf$/, `\n\n${clause}\n\nTeam Glowleaf`);
+      }
       const n = (invRow[`${budgetKeyFor(instr.template as TemplateId)}_sent`] ?? 0) + 1;
       await enqueueOutbox(client, {
         inviteId: match.inviteId,
@@ -457,6 +682,7 @@ export interface PipelineTickResult {
   closesApplied: number;
   summarySent: boolean;
   outboxFlushed: number;
+  outboxBlocked: number;
 }
 
 export async function runPipelineTick(params: {
@@ -471,7 +697,7 @@ export async function runPipelineTick(params: {
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy } = await processInbound(client, transport, now, modelResolver);
+  const { processed: messagesProcessed, imapHealthy } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
   const { reminders, closes } = await fireDueTimers(client, now, config, imapHealthy);
   const summarySent = await maybeSendSummary(client, now, config.timers);
   await runWatchdog(client, now, config.operatorEmail);
@@ -491,6 +717,7 @@ export async function runPipelineTick(params: {
     closesApplied: closes,
     summarySent,
     outboxFlushed: flush.sent + flush.reconciledAsSent,
+    outboxBlocked: flush.blocked,
   };
 }
 

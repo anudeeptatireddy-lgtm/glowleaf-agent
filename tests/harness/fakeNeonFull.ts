@@ -21,6 +21,24 @@ export class FakeNeonFull {
   private async run(text: string, params: unknown[]): Promise<any[]> {
     const t = text.replace(/\s+/g, " ").trim();
 
+    if (t.startsWith("INSERT INTO messages") && t.includes("'outbound'")) {
+      const [invite_id, message_id_header, in_reply_to, references, to, subject, received_at] = params as any[];
+      if (this.messages.some((m) => m.message_id_header === message_id_header)) return [];
+      this.messages.push({ direction: "outbound", invite_id, message_id_header, in_reply_to, references, from: "agent", to, subject, received_at, processed_at: received_at, attempts: 0 });
+      return [];
+    }
+    if (t.startsWith('SELECT message_id_header, "references" FROM messages')) {
+      const [inviteId] = params as [string];
+      const rows = this.messages.filter((m) => m.direction === "inbound" && m.invite_id === inviteId);
+      const last = rows[rows.length - 1];
+      return last ? [{ message_id_header: last.message_id_header, references: last.references }] : [];
+    }
+    if (t.startsWith("SELECT message_id_header FROM outbox WHERE idempotency_key")) {
+      const [key] = params as [string];
+      return this.outbox.filter((o) => o.idempotency_key === key).map((o) => ({ message_id_header: o.message_id_header }));
+    }
+    if (t.startsWith("SELECT e.id, e.invite_id")) return [];
+    if (t.startsWith("UPDATE escalations SET thread_root_message_id")) return [];
     if (t.startsWith("INSERT INTO messages")) {
       const [message_id_header, in_reply_to, references, from, to, subject, received_at] = params as any[];
       if (this.messages.some((m) => m.message_id_header === message_id_header)) return [];
@@ -226,8 +244,9 @@ export class FakeNeonFull {
       if (this.escalations.some((e) => e.invite_id === inviteId && e.status === "OPEN")) {
         throw new Error("duplicate open escalation"); // matches the real unique-partial-index conflict the caller swallows
       }
-      this.escalations.push({ invite_id: inviteId, reason, urgent, status: "OPEN" });
-      return [];
+      const id = this.escalations.length + 1;
+      this.escalations.push({ id, invite_id: inviteId, reason, urgent, status: "OPEN" });
+      return [{ id }];
     }
 
     if (t.startsWith("SELECT * FROM runs WHERE status = 'ACTIVE' AND first_send_at")) {

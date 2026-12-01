@@ -142,6 +142,12 @@ export class FakeNeonDb {
       // columns (ingestRun tests don't need them) — a harmless no-op here.
       return [];
     }
+    if (t.startsWith('SELECT message_id_header, "references" FROM messages')) return [];
+    if (t.startsWith("INSERT INTO messages")) return [];
+    if (t.startsWith("SELECT message_id_header FROM outbox WHERE idempotency_key")) {
+      const [key] = params as [string];
+      return this.outbox.filter((o) => o.idempotency_key === key).map((o) => ({ message_id_header: o.message_id_header }));
+    }
     throw new Error(`FakeNeonDb: unhandled query: ${t}`);
   }
 

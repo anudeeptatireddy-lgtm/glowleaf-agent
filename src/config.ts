@@ -59,7 +59,9 @@ export const config = {
   sendQuotaStop: num("SEND_QUOTA_STOP", 450),
   msgRatePerSenderHr: num("MSG_RATE_PER_SENDER_HR", 20),
 
-  llmChain: list("LLM_CHAIN").length ? list("LLM_CHAIN") : ["gemini", "groq"],
+  // LLM_CHAIN=none runs the deterministic rules-only reader (no model calls,
+  // no API keys used); unset means the default Gemini -> Groq chain.
+  llmChain: list("LLM_CHAIN").includes("none") ? [] : list("LLM_CHAIN").length ? list("LLM_CHAIN") : ["gemini", "groq"],
   geminiApiKey: str("GEMINI_API_KEY"),
   geminiModel: str("GEMINI_MODEL"),
   // "openrouter": no direct Google AI Studio key, route Gemini calls through
