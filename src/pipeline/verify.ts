@@ -15,6 +15,12 @@
 
 export function explicitAuthFailure(authenticationResults: string | undefined): boolean {
   if (!authenticationResults) return false;
+  // imapSmtp.ts's extractTrustedAuthenticationResults signals a header it
+  // found but couldn't parse an authserv-id out of this way — a header
+  // being present but unreadable is a reason for more suspicion than one
+  // being absent, not less, so this fails closed rather than falling
+  // through to the "no header -> trust the baseline" path below.
+  if (authenticationResults.startsWith("UNPARSEABLE:")) return true;
   const lower = authenticationResults.toLowerCase();
   const dkimPass = /\bdkim=pass\b/.test(lower);
   const spfFail = /\bspf=(fail|softfail)\b/.test(lower);

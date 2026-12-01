@@ -50,4 +50,23 @@ describe("extractTrustedAuthenticationResults (auth-header spoofing)", () => {
     expect(result).toMatch(/spf=fail/);
     expect(result).toMatch(/dmarc=fail/);
   });
+
+  it("flags a present-but-unparseable header as UNPARSEABLE rather than silently treating it as absent", () => {
+    const raw = rawMessage(["Authentication-Results: this has no semicolon at all so no authserv-id"]);
+    const result = extractTrustedAuthenticationResults(raw, "mx.google.com");
+    expect(result).toMatch(/^UNPARSEABLE:/);
+  });
+
+  it("still unfolds correctly when the body right after the header block uses bare LF, not CRLF", () => {
+    const raw = [
+      "Authentication-Results: mx.google.com;\n dkim=pass;\n spf=pass",
+      "From: riya@example.com",
+      "Subject: test",
+      "",
+      "Hi there",
+    ].join("\n");
+    const result = extractTrustedAuthenticationResults(raw, "mx.google.com");
+    expect(result).toMatch(/dkim=pass/);
+    expect(result).toMatch(/spf=pass/);
+  });
 });

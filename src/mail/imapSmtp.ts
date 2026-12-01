@@ -45,20 +45,37 @@ const DEFAULT_TRUSTED_AUTHSERV_ID = "mx.google.com";
  */
 export function extractTrustedAuthenticationResults(rawSource: string, trustedAuthservId: string): string | undefined {
   const headerBlock = rawSource.split(/\r?\n\r?\n/)[0] ?? "";
-  // The previous version's lookahead used a bare `$`, which under the `m`
-  // flag matches at EVERY line boundary — including a folded continuation
-  // line (one starting with a space/tab, still part of the same header).
-  // That let the lazy capture stop after the header's first physical line
-  // regardless of whether it was actually folded, silently truncating a
-  // real multi-line Authentication-Results header — and a dkim=/spf=/
-  // dmarc= token that happened to land on the cut-off continuation line
-  // would never be seen, a fail-open parser differential. This instead
-  // matches the first line plus zero or more genuine continuation lines
-  // (each required to start with a space or tab), with no bare-$ escape.
-  const re = /^Authentication-Results:[ \t]*(.*(?:\r?\n[ \t].*)*)/gim;
-  for (const m of headerBlock.matchAll(re)) {
-    const value = m[1].replace(/\r?\n[ \t]+/g, " ").trim();
-    const authservId = (/^([^;]+);/.exec(value)?.[1] ?? "").trim().toLowerCase();
+
+  // Unfold first (RFC 5322 §2.2.3: a line starting with SP/TAB is a
+  // continuation of the previous one), THEN split into logical header
+  // lines. Two prior versions of this function tried to capture a folded
+  // value directly with a single regex — first with a lookahead that
+  // included a bare `$` (matched at every line boundary, truncating at the
+  // first physical line regardless of real folding), then with a
+  // continuation-matching regex whose `.` still implicitly excludes a bare
+  // `\r` with no `\n` and has no fallback when the actual line endings in
+  // a message don't match the `\r?\n` assumption — both are the same
+  // mistake in different clothes: hand-rolling fold detection with a
+  // single regex instead of unfolding the whole block first, which makes
+  // the line-ending assumption exactly once instead of embedding it in a
+  // capture pattern that silently truncates when a byte sequence doesn't
+  // match it.
+  const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, " ");
+  const lines = unfolded.split(/\r?\n/);
+
+  for (const line of lines) {
+    const m = /^Authentication-Results:[ \t]*(.*)$/i.exec(line);
+    if (!m) continue;
+    const value = m[1].trim();
+
+    // A header is present but we can't find even an authserv-id in it:
+    // treat as unparseable rather than silently skipping it as if it
+    // weren't there (which would read as "no header" and pass by default,
+    // the opposite of what a mangled-looking real header should do).
+    const authservMatch = /^([^;]+);/.exec(value);
+    if (!authservMatch) return `UNPARSEABLE:${value}`;
+
+    const authservId = authservMatch[1].trim().toLowerCase();
     if (authservId.includes(trustedAuthservId.toLowerCase())) return value; // first match = topmost = ours
   }
   return undefined;

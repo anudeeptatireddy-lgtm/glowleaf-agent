@@ -20,6 +20,10 @@ describe("sender verification (8.1 step 4, 12)", () => {
     expect(verifyCreatorSender("riya@example.com", "riya@example.com", authResults)).toBe(true);
   });
 
+  it("fails closed on an unparseable Authentication-Results header (present but unreadable, not treated as absent)", () => {
+    expect(verifyCreatorSender("riya@example.com", "riya@example.com", "UNPARSEABLE:garbage with no authserv-id")).toBe(false);
+  });
+
   it("a manager command is also downgraded by an explicit auth failure", () => {
     const base = {
       from: "manager@example.com",
