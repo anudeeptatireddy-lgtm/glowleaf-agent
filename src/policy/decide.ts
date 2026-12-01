@@ -34,12 +34,32 @@ function sendClarification(
  * that fires. No I/O, no randomness, no wall-clock reads.
  */
 export function decide(inv: InvitationState, reading: Reading, budgets: Budgets = DEFAULT_BUDGETS): Action[] {
-  // R1 — opt-out wins over everything (7.3 "mixed messages").
+  // R13 first, ahead of its numbered position: "only human mail drives deal
+  // logic" (8.1 step 2). A non-human message must never reach any rule that
+  // changes deal state, however its (necessarily bogus) fee stance reads.
+  if (reading.sourceKind !== "human") {
+    if (reading.sourceKind === "bounce") {
+      return [{ type: "RECORD_ONLY" }, { type: "OPEN_ESCALATION", reason: "ROSTER_FAULT", urgent: false }];
+    }
+    return [{ type: "RECORD_ONLY" }];
+  }
+
+  // R1 — opt-out wins over everything (7.3 "mixed messages"), and is the one
+  // rule that still applies even from an unverified sender (8.1 step 4).
   if (reading.signals.has("OPT_OUT")) {
     if (inv.phase === "CONFIRMED") {
       return [{ type: "SUPPRESS" }];
     }
     return [{ type: "SUPPRESS" }, { type: "CLOSE", declineReason: "opt_out" }];
+  }
+
+  // Sender verification gate (8.1 step 4): "opt-outs still apply, everything
+  // else becomes an escalation (R4)." Moved ahead of R2/R3 so an unverified
+  // sender's claimed safety threat or hostility can never close or suppress
+  // the real invitation — it can only open an escalation for a human to
+  // judge against the verified thread.
+  if (!reading.senderVerified) {
+    return [{ type: "OPEN_ESCALATION", reason: "UNVERIFIED_SENDER", urgent: false }];
   }
 
   // R2 — safety or legal.
@@ -68,11 +88,6 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
     }
     actions.push({ type: "CLOSE", declineReason: "creator_declined" });
     return actions;
-  }
-
-  // R4 — sender not the roster address.
-  if (!reading.senderVerified) {
-    return [{ type: "OPEN_ESCALATION", reason: "UNVERIFIED_SENDER", urgent: false }];
   }
 
   // R5 — third party / payment route.
@@ -150,14 +165,6 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
   // R11 — declines outright.
   if (reading.feeStance === "DECLINES") {
     return [{ type: "CLOSE", declineReason: "creator_declined" }];
-  }
-
-  // R13 — auto-reply / bounce / empty body.
-  if (reading.sourceKind !== "human") {
-    if (reading.sourceKind === "bounce") {
-      return [{ type: "RECORD_ONLY" }, { type: "OPEN_ESCALATION", reason: "ROSTER_FAULT", urgent: false }];
-    }
-    return [{ type: "RECORD_ONLY" }];
   }
 
   // R12 — everything else unclear: several candidates, unparseable/foreign,
