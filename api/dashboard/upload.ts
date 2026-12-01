@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { dbClient } from "./_client.js";
+import { sql } from "../../src/store/db.js";
 import { ingestRun } from "../../src/ingest/ingestRun.js";
 import { config } from "../../src/config.js";
 
@@ -39,7 +39,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  const client = dbClient() as unknown as Parameters<typeof ingestRun>[0]["client"];
+  // ingestRun's NeonLike interface needs `.transaction`, which neon()'s
+  // returned function carries natively — unlike the dashboard/_client.ts
+  // wrapper the other dashboard routes use (which exists only to normalize
+  // the plain `(text, params) => rows` call shape and strips `.transaction`
+  // off in the process). Using that wrapper here silently typed-cast past a
+  // missing method and only failed at runtime on the first real upload.
+  const client = sql() as unknown as Parameters<typeof ingestRun>[0]["client"];
   try {
     const outcome = await ingestRun({
       client,
