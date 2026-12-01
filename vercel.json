@@ -1,7 +1,14 @@
 {
+  "outputDirectory": "public",
   "functions": {
     "api/tick.ts": {
       "maxDuration": 60
+    },
+    "api/dashboard/tick.ts": {
+      "maxDuration": 60
+    },
+    "api/dashboard/upload.ts": {
+      "maxDuration": 30
     }
   }
 }

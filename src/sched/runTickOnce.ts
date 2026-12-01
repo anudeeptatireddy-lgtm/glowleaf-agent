@@ -1,0 +1,70 @@
+// The one place that wires a real Neon client + real/sim transport into a
+// single tick (lock -> pipeline -> outbox flush). Shared by api/tick.ts (the
+// pinger-driven path, secret-gated) and api/dashboard/tick.ts (an operator
+// clicking "Run tick now" from the dashboard) so there is exactly one
+// implementation of what a tick does, not two that can drift apart.
+
+import { sql } from "../store/db.js";
+import { tick } from "./tick.js";
+import { runPipelineTick, type PipelineTickConfig } from "./pipelineTick.js";
+import { SystemClock } from "../clock.js";
+import { config } from "../config.js";
+import { ImapSmtpTransport } from "../mail/imapSmtp.js";
+import { buildChainFromConfig } from "../reading/buildChain.js";
+import { makeModelResolver } from "../reading/resolver.js";
+import { NeonReadingCache } from "../reading/cache.js";
+
+export async function runTickOnce(): Promise<Record<string, unknown>> {
+  const neonClient = sql();
+  const client = (text: string, params: unknown[] = []) => neonClient(text, params) as unknown as Promise<any[]>;
+
+  const db = { query: (text: string, params: unknown[] = []) => client(text, params) as unknown as Promise<any[]> };
+  const lockResult = await tick({
+    clock: new SystemClock(),
+    db,
+    pingHeartbeat: async (url) => {
+      await fetch(url, { method: "GET" });
+    },
+  });
+
+  const mailConfigured =
+    config.mailBackend === "imap_smtp" && config.mailUser && config.mailAppPassword && config.imapHost && config.smtpHost;
+
+  // Matches api/tick.ts's original behavior exactly: without a real mailbox
+  // configured, a tick is lock+heartbeat only. It must NEVER fall back to a
+  // fake transport here — SimMail's send() doesn't deliver anything, and the
+  // outbox would still mark rows SENT, silently losing real notifications.
+  if (lockResult.halted || !lockResult.lockAcquired || !mailConfigured) {
+    return { mode: mailConfigured ? "pipeline" : "heartbeat-only", ...lockResult };
+  }
+
+  const transport = new ImapSmtpTransport(client, {
+    imapHost: config.imapHost,
+    smtpHost: config.smtpHost,
+    user: config.mailUser,
+    appPassword: config.mailAppPassword,
+  });
+
+  const chain = buildChainFromConfig();
+  const modelResolver = chain.length > 0 ? makeModelResolver(chain, new NeonReadingCache(client), config.llmTimeoutS * 1000) : undefined;
+
+  const pipelineConfig: PipelineTickConfig = {
+    timers: {
+      remindMin: config.remindMin,
+      closeMin: config.closeMin,
+      hardCloseMin: config.hardCloseMin,
+      slaMin: config.slaMin,
+      lateReplyHours: config.lateReplyHours,
+    },
+    outboundCap: config.outboundCap,
+    sendMode: config.sendMode,
+    sandboxAllowlist: config.sandboxAllowlist,
+    operatorEmail: config.operatorEmail,
+    globalHalt: config.halted,
+    sendQuotaStop: config.sendQuotaStop,
+    uploaders: config.uploaders,
+  };
+
+  const result = await runPipelineTick({ client, transport, clock: new SystemClock(), config: pipelineConfig, modelResolver });
+  return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", ...result };
+}

@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Glowleaf — Operator Dashboard</title>
+<style>
+  :root {
+    --bg: #0b0d12; --panel: #141821; --border: #262c3a; --text: #e6e9ef; --muted: #8b93a7;
+    --accent: #5b8cff; --good: #3ecf8e; --warn: #e2b93b; --bad: #ef5a5a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 5; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  main { padding: 20px; max-width: 1200px; margin: 0 auto; display: grid; gap: 20px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 12px; }
+  button { background: var(--accent); color: white; border: none; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; font-weight: 600; }
+  button.secondary { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  input[type=text], input[type=email] { background: #0e1117; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  td { padding: 8px 10px; border-bottom: 1px solid #1b2130; vertical-align: top; }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover td { background: #171c27; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .pill.ACTIVE, .pill.CONFIRMED, .pill.OK { background: rgba(62,207,142,.15); color: var(--good); }
+  .pill.SUMMARISED, .pill.QUEUED, .pill.OFFERED { background: rgba(91,140,255,.15); color: var(--accent); }
+  .pill.HALTED, .pill.DECLINED, .pill.BLOCKED, .pill.FAILED { background: rgba(239,90,90,.15); color: var(--bad); }
+  .pill.NO_RESPONSE, .pill.CLARIFYING, .pill.COUNTERED, .pill.PENDING, .pill.SENDING { background: rgba(226,185,59,.15); color: var(--warn); }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  #toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel); border: 1px solid var(--border); padding: 10px 16px; border-radius: 8px; max-width: 420px; display: none; z-index: 20; }
+  #toast.show { display: block; }
+  .msg { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .msg .meta { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+  .msg.outbound { border-left: 3px solid var(--accent); }
+  .msg.inbound { border-left: 3px solid var(--good); }
+  .msg pre { white-space: pre-wrap; margin: 6px 0 0; font-family: inherit; font-size: 13px; }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: flex-start; justify-content: center; padding: 40px 20px; overflow: auto; z-index: 10; }
+  .modal-backdrop.show { display: flex; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; max-width: 800px; width: 100%; }
+  .modal .close { float: right; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat { background: #0e1117; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .stat .n { font-size: 20px; font-weight: 700; }
+  .stat .l { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Glowleaf — Operator Dashboard</h1>
+    <div class="sub">Creator-outreach negotiation agent</div>
+  </div>
+  <div class="row">
+    <button class="secondary" id="refreshBtn">Refresh</button>
+    <button id="tickBtn">Run tick now</button>
+  </div>
+</header>
+<main>
+  <section class="panel">
+    <h2>Upload roster</h2>
+    <div class="row">
+      <input type="email" id="uploaderInput" placeholder="uploader email (optional)" />
+      <input type="file" id="fileInput" accept=".xlsx,.xls" />
+      <button id="uploadBtn">Validate &amp; ingest</button>
+    </div>
+    <div id="uploadResult" style="margin-top:10px;"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Runs</h2>
+    <table id="runsTable">
+      <thead><tr><th>Run</th><th>Uploader</th><th>Status</th><th>Phases</th><th>Created</th></tr></thead>
+      <tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Recent outbox</h2>
+    <table id="outboxTable">
+      <thead><tr><th>Kind</th><th>To</th><th>Subject</th><th>Status</th><th>Sent</th></tr></thead>
+      <tbody><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </section>
+</main>
+
+<div class="modal-backdrop" id="runModal">
+  <div class="modal">
+    <button class="secondary close" onclick="closeModal('runModal')">Close</button>
+    <h2 id="runModalTitle">Run</h2>
+    <table id="invitationsTable">
+      <thead><tr><th>Invite</th><th>Creator</th><th>Phase</th><th>Fee (std/max/locked)</th><th>Outbound</th><th>Last inbound</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="invModal">
+  <div class="modal">
+    <button class="secondary close" onclick="closeModal('invModal')">Close</button>
+    <h2 id="invModalTitle">Invitation</h2>
+    <div class="grid2" id="invStats"></div>
+    <h3>Messages</h3>
+    <div id="invMessages"></div>
+    <h3>Escalations</h3>
+    <div id="invEscalations"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const fmt = (d) => d ? new Date(d).toLocaleString() : "—";
+
+function toast(msg, isError) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.style.borderColor = isError ? "var(--bad)" : "var(--border)";
+  t.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("show"), 5000);
+}
+
+function closeModal(id) { $("#" + id).classList.remove("show"); }
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+  return body;
+}
+
+function pill(status) {
+  return `<span class="pill ${esc(status)}">${esc(status)}</span>`;
+}
+
+async function loadOverview() {
+  const tbody = $("#runsTable tbody");
+  try {
+    const { runs } = await api("/api/dashboard/overview");
+    if (runs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">No runs yet — upload a roster above.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = runs.map((r) => `
+      <tr class="clickable" data-run-id="${esc(r.run_id)}">
+        <td class="mono">${esc(r.run_id)}</td>
+        <td>${esc(r.uploader)}</td>
+        <td>${pill(r.status)}</td>
+        <td>${Object.entries(r.phaseCounts).map(([p, n]) => `${pill(p)} ${n}`).join(" ") || "—"}</td>
+        <td class="muted">${fmt(r.created_at)}</td>
+      </tr>`).join("");
+    tbody.querySelectorAll("tr[data-run-id]").forEach((tr) => {
+      tr.addEventListener("click", () => openRun(tr.dataset.runId));
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">Failed to load: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+async function loadOutbox() {
+  const tbody = $("#outboxTable tbody");
+  try {
+    const { outbox } = await api("/api/dashboard/outbox");
+    if (outbox.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">No outbound messages yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = outbox.map((o) => `
+      <tr>
+        <td>${esc(o.kind)}</td>
+        <td>${esc(o.to)}</td>
+        <td>${esc(o.subject)}</td>
+        <td>${pill(o.status)}</td>
+        <td class="muted">${fmt(o.sent_at)}</td>
+      </tr>`).join("");
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">Failed to load: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+async function openRun(runId) {
+  $("#runModalTitle").textContent = "Run " + runId;
+  const tbody = $("#invitationsTable tbody");
+  tbody.innerHTML = `<tr><td colspan="6" class="empty">Loading…</td></tr>`;
+  $("#runModal").classList.add("show");
+  try {
+    const { invitations } = await api("/api/dashboard/invitations?runId=" + encodeURIComponent(runId));
+    if (invitations.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">No invitations.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = invitations.map((i) => `
+      <tr class="clickable" data-invite-id="${esc(i.invite_id)}">
+        <td class="mono">${esc(i.invite_id)}</td>
+        <td>${esc(i.creator_name)}<br><span class="muted">${esc(i.creator_email)}</span></td>
+        <td>${pill(i.phase)}${i.escalation_open ? " ⚠" : ""}</td>
+        <td>${esc(i.standard_fee)} / ${esc(i.max_fee)} / ${i.locked_fee ?? "—"}</td>
+        <td>${esc(i.outbound_count)}</td>
+        <td class="muted">${fmt(i.last_inbound_at)}</td>
+      </tr>`).join("");
+    tbody.querySelectorAll("tr[data-invite-id]").forEach((tr) => {
+      tr.addEventListener("click", () => openInvitation(tr.dataset.inviteId));
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">Failed to load: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+async function openInvitation(inviteId) {
+  $("#invModalTitle").textContent = inviteId;
+  $("#invStats").innerHTML = "";
+  $("#invMessages").innerHTML = `<div class="empty">Loading…</div>`;
+  $("#invEscalations").innerHTML = "";
+  $("#invModal").classList.add("show");
+  try {
+    const { invitation: inv, messages, escalations } = await api("/api/dashboard/invitation?inviteId=" + encodeURIComponent(inviteId));
+    $("#invStats").innerHTML = [
+      ["Phase", pill(inv.phase)],
+      ["Standard fee", inv.standard_fee],
+      ["Max fee", inv.max_fee],
+      ["Locked fee", inv.locked_fee ?? "—"],
+      ["Counters sent", inv.counters_sent],
+      ["Reminders sent", inv.reminders_sent],
+      ["Escalation open", inv.escalation_open ? "yes" : "no"],
+      ["Decline reason", inv.decline_reason ?? "—"],
+    ].map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`).join("");
+
+    $("#invMessages").innerHTML = messages.length
+      ? messages.map((m) => `
+        <div class="msg ${m.direction}">
+          <div class="meta">${m.direction === "outbound" ? "→ " : "← "}${esc(m.from)} → ${esc(m.to)} · ${fmt(m.received_at)} ${m.source_kind ? "· " + esc(m.source_kind) : ""} ${m.sender_verified === false ? "· ⚠ unverified" : ""}</div>
+          <strong>${esc(m.subject || "(no subject)")}</strong>
+          <pre>${esc((m.clean_text || "").slice(0, 2000))}</pre>
+        </div>`).join("")
+      : `<div class="empty">No messages yet.</div>`;
+
+    $("#invEscalations").innerHTML = escalations.length
+      ? escalations.map((e) => `
+        <div class="msg">
+          <div class="meta">${pill(e.status)} ${e.urgent ? "· urgent" : ""} · opened ${fmt(e.opened_at)}</div>
+          <div>${esc(e.reason)}</div>
+          ${e.decision ? `<div class="muted">Decision: ${esc(e.decision)} (${fmt(e.decided_at)})</div>` : ""}
+        </div>`).join("")
+      : `<div class="empty">No escalations.</div>`;
+  } catch (err) {
+    $("#invMessages").innerHTML = `<div class="empty">Failed to load: ${esc(err.message)}</div>`;
+  }
+}
+
+async function runTick() {
+  const btn = $("#tickBtn");
+  btn.disabled = true;
+  btn.textContent = "Running…";
+  try {
+    const result = await api("/api/dashboard/tick", { method: "POST" });
+    toast(`Tick done — mode: ${result.mode}` + (result.messagesProcessed !== undefined ? `, ${result.messagesProcessed} msg processed, ${result.outboxFlushed} sent` : ""));
+    await refreshAll();
+  } catch (err) {
+    toast("Tick failed: " + err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Run tick now";
+  }
+}
+
+async function uploadRoster() {
+  const fileInput = $("#fileInput");
+  const uploader = $("#uploaderInput").value.trim();
+  const resultDiv = $("#uploadResult");
+  if (!fileInput.files[0]) {
+    toast("Choose a .xlsx file first", true);
+    return;
+  }
+  const btn = $("#uploadBtn");
+  btn.disabled = true;
+  btn.textContent = "Validating…";
+  resultDiv.innerHTML = "";
+  try {
+    const file = fileInput.files[0];
+    const buf = await file.arrayBuffer();
+    const fileBase64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+    const outcome = await api("/api/dashboard/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, uploader: uploader || undefined, fileBase64 }),
+    });
+    if (outcome.kind === "BLOCKED") {
+      resultDiv.innerHTML = `<pre class="mono" style="white-space:pre-wrap;color:var(--bad)">${esc(outcome.reportText)}</pre>`;
+    } else if (outcome.kind === "DUPLICATE") {
+      resultDiv.innerHTML = `<div class="muted">Already ingested as ${esc(outcome.runId)} — nothing new to do.</div>`;
+    } else if (outcome.kind === "OVERLAP_ONLY") {
+      resultDiv.innerHTML = `<div class="muted">Every row was already ingested elsewhere (${outcome.ignoredInviteIds.length} ignored). Nothing new added.</div>`;
+    } else {
+      resultDiv.innerHTML = `<div style="color:var(--good)">Accepted ${outcome.acceptedInviteIds.length} invitation(s) as run ${esc(outcome.runId)}.${outcome.ignoredInviteIds.length ? ` (${outcome.ignoredInviteIds.length} duplicate rows ignored)` : ""}</div>`;
+    }
+    toast("Upload processed");
+    await loadOverview();
+  } catch (err) {
+    resultDiv.innerHTML = `<div style="color:var(--bad)">${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Validate & ingest";
+    fileInput.value = "";
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([loadOverview(), loadOutbox()]);
+}
+
+$("#refreshBtn").addEventListener("click", refreshAll);
+$("#tickBtn").addEventListener("click", runTick);
+$("#uploadBtn").addEventListener("click", uploadRoster);
+document.querySelectorAll(".modal-backdrop").forEach((el) => {
+  el.addEventListener("click", (e) => { if (e.target === el) el.classList.remove("show"); });
+});
+
+refreshAll();
+setInterval(refreshAll, 15000);
+</script>
+</body>
+</html>
