@@ -1,5 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { extractTrustedAuthenticationResults } from "../src/mail/imapSmtp.js";
+import { extractTrustedAuthenticationResults, normalizeCursorRow } from "../src/mail/imapSmtp.js";
+
+describe("normalizeCursorRow (BIGINT-as-string coercion)", () => {
+  it("coerces string uidvalidity/last_uid (as Neon's serverless driver returns BIGINT columns) to numbers", () => {
+    expect(normalizeCursorRow({ uidvalidity: "1", last_uid: "41073" })).toEqual({ uidvalidity: 1, lastUid: 41073 });
+  });
+
+  it("still works when the driver returns plain numbers instead", () => {
+    expect(normalizeCursorRow({ uidvalidity: 1, last_uid: 41073 })).toEqual({ uidvalidity: 1, lastUid: 41073 });
+  });
+
+  it("a stored uidvalidity equal to the live one (both coerced) must compare equal, not trigger a resync", () => {
+    const { uidvalidity: stored } = normalizeCursorRow({ uidvalidity: "7", last_uid: "0" });
+    const liveUidvalidity = 7; // as read off the IMAP connection: Number(status.uidValidity)
+    expect(stored).toBe(liveUidvalidity); // the bug: "7" !== 7 is true; 7 !== 7 is false
+  });
+
+  it("maps a null last_uid to 0 and a missing row's null uidvalidity through unchanged", () => {
+    expect(normalizeCursorRow({ uidvalidity: null, last_uid: null })).toEqual({ uidvalidity: null, lastUid: 0 });
+  });
+});
 
 function rawMessage(authHeaders: string[], body = "Hi there"): string {
   return [...authHeaders, "From: riya@example.com", "Subject: test", "", body].join("\r\n");

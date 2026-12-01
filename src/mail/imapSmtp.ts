@@ -33,6 +33,22 @@ const DEFAULT_SENT_FOLDER = "[Gmail]/Sent Mail";
 const DEFAULT_TRUSTED_AUTHSERV_ID = "mx.google.com";
 
 /**
+ * mail_cursor's uidvalidity/last_uid columns are BIGINT, and Neon's
+ * serverless driver returns BIGINT values as strings (to avoid precision
+ * loss above 2^53), not numbers. fetchNew() compares the stored uidvalidity
+ * against a number read straight off the live IMAP connection with `!==` —
+ * left uncoerced, `"1" !== 1` is always true, so the "UIDVALIDITY changed,
+ * resync from scratch" branch fired on every single call, silently
+ * resetting lastUid to 0 and re-fetching (and re-parsing) the entire
+ * mailbox from UID 1 on every tick.
+ */
+export function normalizeCursorRow(row: { uidvalidity: unknown; last_uid: unknown }): { uidvalidity: number | null; lastUid: number } {
+  const uidvalidity = row.uidvalidity === null || row.uidvalidity === undefined ? null : Number(row.uidvalidity);
+  const lastUid = row.last_uid === null || row.last_uid === undefined ? 0 : Number(row.last_uid);
+  return { uidvalidity, lastUid };
+}
+
+/**
  * Authentication-Results can legitimately appear more than once (one per
  * hop), and nothing stops a sender from adding their own forged copy
  * claiming "dkim=pass" — mail headers are prepended, so the one OUR
@@ -98,7 +114,7 @@ export class ImapSmtpTransport implements Transport {
   private async getCursor(folder: string): Promise<{ uidvalidity: number | null; lastUid: number }> {
     const rows = await this.client(`SELECT uidvalidity, last_uid FROM mail_cursor WHERE folder = $1`, [folder]);
     if (rows.length === 0) return { uidvalidity: null, lastUid: 0 };
-    return { uidvalidity: rows[0].uidvalidity, lastUid: rows[0].last_uid ?? 0 };
+    return normalizeCursorRow(rows[0]);
   }
 
   private async saveCursor(folder: string, uidvalidity: number, lastUid: number): Promise<void> {
