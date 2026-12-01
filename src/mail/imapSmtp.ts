@@ -19,12 +19,45 @@ export interface ImapSmtpConfig {
   appPassword: string;
   /** The Gmail folder outbound mail is filed to; varies by locale/label setup. */
   sentFolder?: string;
+  /**
+   * The authserv-id our own receiving MTA stamps on its Authentication-Results
+   * header. Only the header bearing this id is ever trusted (see
+   * extractTrustedAuthenticationResults) — anything else in the message,
+   * however it reads, could be a forged header the sender (or an earlier
+   * relay) added themselves.
+   */
+  trustedAuthservId?: string;
 }
 
 const DEFAULT_SENT_FOLDER = "[Gmail]/Sent Mail";
+const DEFAULT_TRUSTED_AUTHSERV_ID = "mx.google.com";
+
+/**
+ * Authentication-Results can legitimately appear more than once (one per
+ * hop), and nothing stops a sender from adding their own forged copy
+ * claiming "dkim=pass" — mail headers are prepended, so the one OUR
+ * receiving MTA added is always the topmost in the raw source, and any
+ * instance further down could have come from the sender or an earlier,
+ * less-trusted relay. This reads the raw header block directly (not
+ * mailparser's merged/deduped header map, which doesn't preserve which
+ * occurrence came from where) and only trusts the first occurrence whose
+ * authserv-id matches ours.
+ */
+export function extractTrustedAuthenticationResults(rawSource: string, trustedAuthservId: string): string | undefined {
+  const headerBlock = rawSource.split(/\r?\n\r?\n/)[0] ?? "";
+  const re = /^Authentication-Results:[ \t]*([\s\S]*?)(?=\r?\n(?![ \t])|$)/gim;
+  for (const m of headerBlock.matchAll(re)) {
+    const value = m[1].replace(/\r?\n[ \t]+/g, " ").trim();
+    const authservId = (/^([^;]+);/.exec(value)?.[1] ?? "").trim().toLowerCase();
+    if (authservId.includes(trustedAuthservId.toLowerCase())) return value; // first match = topmost = ours
+  }
+  return undefined;
+}
 
 export class ImapSmtpTransport implements Transport {
   private smtp: Transporter;
+  /** Set by the fetchNew() call confirmProcessed()'s advances are relative to; single-threaded within one tick. */
+  private pendingUidvalidity: number | null = null;
 
   constructor(private client: NeonLike, private cfg: ImapSmtpConfig) {
     this.smtp = nodemailer.createTransport({
@@ -64,6 +97,7 @@ export class ImapSmtpTransport implements Transport {
       try {
         const status = imap.mailbox as { uidValidity: bigint };
         const uidvalidity = Number(status.uidValidity);
+        this.pendingUidvalidity = uidvalidity;
         let { uidvalidity: storedUidvalidity, lastUid } = await this.getCursor("INBOX");
 
         // A UIDVALIDITY change invalidates every stored UID (6, mail_cursor):
@@ -74,16 +108,18 @@ export class ImapSmtpTransport implements Transport {
         }
 
         const range = lastUid > 0 ? `${lastUid + 1}:*` : "1:*";
-        let maxSeenUid = lastUid;
 
         for await (const message of imap.fetch(range, { envelope: true, source: true, uid: true })) {
           if (message.uid <= lastUid) continue; // the range can include the boundary itself
-          maxSeenUid = Math.max(maxSeenUid, message.uid);
 
+          const raw = message.source!.toString("utf8");
           const parsed = await simpleParser(message.source!);
           const headers = Object.fromEntries(
             [...parsed.headers.entries()].map(([k, v]) => [k.toLowerCase(), typeof v === "string" ? v : JSON.stringify(v)]),
           );
+          const trustedAuthResults = extractTrustedAuthenticationResults(raw, this.cfg.trustedAuthservId ?? DEFAULT_TRUSTED_AUTHSERV_ID);
+          if (trustedAuthResults !== undefined) headers["authentication-results"] = trustedAuthResults;
+          else delete headers["authentication-results"]; // never pass through an untrusted/forged copy
 
           results.push({
             messageId: parsed.messageId ?? `<no-message-id-${message.uid}@unknown>`,
@@ -95,10 +131,16 @@ export class ImapSmtpTransport implements Transport {
             bodyText: parsed.text ?? "",
             headers,
             attachments: (parsed.attachments ?? []).map((a) => ({ filename: a.filename ?? "unnamed", contentType: a.contentType })),
+            cursorToken: message.uid,
           });
         }
 
-        await this.saveCursor("INBOX", uidvalidity, maxSeenUid);
+        // The cursor is NOT advanced here. Advancing it now (before the
+        // caller has durably stored any of these messages) would mean a
+        // crash between this return and that write silently loses whatever
+        // wasn't yet persisted — the next poll would never see it again,
+        // since it'd start past these UIDs. confirmProcessed() advances it
+        // instead, one durably-stored message at a time.
       } finally {
         lock.release();
       }
@@ -106,6 +148,14 @@ export class ImapSmtpTransport implements Transport {
       await imap.logout();
     }
     return results;
+  }
+
+  async confirmProcessed(token: unknown): Promise<void> {
+    if (typeof token !== "number" || this.pendingUidvalidity === null) return;
+    const { lastUid } = await this.getCursor("INBOX");
+    if (token > lastUid) {
+      await this.saveCursor("INBOX", this.pendingUidvalidity, token);
+    }
   }
 
   async send(mail: OutboundMail): Promise<void> {

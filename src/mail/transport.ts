@@ -11,6 +11,8 @@ export interface InboundMail {
   bodyText: string;
   headers: Record<string, string>;
   attachments: { filename: string; contentType: string }[];
+  /** Transport-specific token (e.g. an IMAP UID) a caller passes back to `confirmProcessed` once this message is durably stored. Undefined for transports (like SimMail) that don't need it. */
+  cursorToken?: unknown;
 }
 
 export interface OutboundMail {
@@ -29,4 +31,13 @@ export interface Transport {
   send(mail: OutboundMail): Promise<void>;
   /** Look up the Sent folder by Message-ID, for crash reconciliation (11.2). */
   findSent(messageId: string): Promise<boolean>;
+  /**
+   * Call once a fetched message's `cursorToken` is durably persisted (e.g.
+   * inserted into the `messages` table), so the transport can safely
+   * advance its own read cursor only that far — never past what's actually
+   * stored, or a crash between fetching and persisting would silently lose
+   * that message on the next poll. Optional: transports with no cursor of
+   * their own (SimMail) don't need it.
+   */
+  confirmProcessed?(token: unknown): Promise<void>;
 }

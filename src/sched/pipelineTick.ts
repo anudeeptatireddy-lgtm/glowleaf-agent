@@ -89,6 +89,14 @@ export async function processInbound(
        ON CONFLICT (message_id_header) DO NOTHING RETURNING id`,
       [mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.from, mail.to, mail.subject, now.toISOString()],
     );
+    // The message row is durable (either just inserted, or already present
+    // from an earlier attempt) either way, so it's always safe to let the
+    // transport advance its own read cursor this far now — advancing any
+    // later risks silently losing a message never durably stored (see
+    // ImapSmtpTransport's doc comment); advancing here, regardless of how
+    // far the rest of this loop body gets, never does.
+    await transport.confirmProcessed?.(mail.cursorToken);
+
     if (inserted.length === 0) continue; // already seen this Message-ID (A10)
 
     // Kill switch (11.4): a STOP from an uploader or manager address halts
@@ -144,7 +152,12 @@ export async function processInbound(
     }
 
     const invRows = await client(`SELECT * FROM invitations WHERE invite_id = $1`, [match.inviteId]);
-    if (invRows.length === 0) continue;
+    if (invRows.length === 0) {
+      // matchThread named an invite_id that doesn't actually exist — mark it
+      // handled so it isn't refetched forever; nothing more to act on.
+      await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
+      continue;
+    }
     const invRow = invRows[0];
     const invitation = toInvitationState(invRow);
 

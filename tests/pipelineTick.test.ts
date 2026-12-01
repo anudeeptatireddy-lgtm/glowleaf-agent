@@ -150,4 +150,38 @@ describe("pipelineTick integration (M4 steps 3-7)", () => {
     await runPipelineTick({ client: db.client, transport: mail, clock, config: cfg });
     expect(db.invitations[0].outbound_count).toBe(before);
   });
+
+  it("confirms each message's cursor token only once it's durably recorded in `messages` (crash-safe cursor advance)", async () => {
+    const { db, clock } = setup();
+    const confirmed: unknown[] = [];
+    let messagesTableSizeAtConfirmTime = -1;
+
+    const trackingTransport = {
+      fetchNew: async () => [
+        {
+          messageId: "<reply-tracked@creator>",
+          inReplyTo: "<t01@agent-domain>",
+          from: "riya@example.com",
+          to: "agent@glowleaf.example",
+          subject: "Re: [INV-001] Glowleaf x Riya: Launch",
+          bodyText: "Yes, 10000 works for me",
+          headers: {},
+          attachments: [],
+          cursorToken: 42,
+        },
+      ],
+      send: async () => {},
+      findSent: async () => false,
+      confirmProcessed: async (token: unknown) => {
+        confirmed.push(token);
+        messagesTableSizeAtConfirmTime = db.messages.filter((m) => m.message_id_header === "<reply-tracked@creator>").length;
+      },
+    };
+
+    await runPipelineTick({ client: db.client, transport: trackingTransport, clock, config: cfg });
+    expect(confirmed).toEqual([42]);
+    // The message row existed in `messages` at the moment confirmProcessed
+    // ran — i.e. the cursor is only ever advanced past what's durable.
+    expect(messagesTableSizeAtConfirmTime).toBe(1);
+  });
 });
