@@ -1,0 +1,51 @@
+# Glowleaf creator-outreach agent
+
+Full spec: [`PRD.md`](./PRD.md). Build plan and milestones: PRD section 15.
+
+## Architecture note: Vercel + Neon
+
+The PRD was written for a long-lived process writing to local SQLite. This
+build instead targets free hosting the user already has (Vercel + Neon),
+which changes two things from the PRD text:
+
+- **Store:** Neon Postgres instead of SQLite (`migrations/001_init.sql`
+  mirrors PRD section 6's column lists and constraints).
+- **Scheduler:** there is no 26-hour live process. `api/tick.ts` is a Vercel
+  serverless function that runs one `tick()` (PRD section 4) per
+  invocation. Vercel's own free Cron Jobs only run once a day, which can't
+  drive the 60/105/120-minute timers in section 7.4 — so an **external free
+  pinger** (e.g. [cron-job.org](https://cron-job.org)) must call
+  `https://<deployment>/api/tick?key=$TICK_SECRET` every minute. Set
+  `TICK_SECRET` in Vercel's env vars and configure the pinger with the same
+  value.
+
+Everything else in the PRD (policy, templates, guard, escalation rules,
+test scenarios) is unchanged by this swap.
+
+## Status
+
+**M0 Skeleton** (this commit): store schema, injected clock, config,
+SimMail double, CLI (`tick`, `status`), and the scenario test harness.
+Milestones M1–M7 (ingest, policy, outbound, pipeline/timers, LLM chain,
+reliability, live smoke test) land in that order per PRD section 15; each
+has its own exit check before the next starts.
+
+## Local setup
+
+```bash
+npm install
+cp .env.example .env   # fill in DATABASE_URL at minimum
+npm test
+```
+
+## Deploy
+
+```bash
+vercel link
+vercel env add DATABASE_URL
+vercel env add TICK_SECRET
+vercel deploy --prod
+```
+
+Then point an external pinger at `/api/tick?key=<TICK_SECRET>` on a 1-minute
+interval.

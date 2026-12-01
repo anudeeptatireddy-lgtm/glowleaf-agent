@@ -1,0 +1,6 @@
+id: m0-trivial
+script:
+  - {at: 0m}
+  - {at: 1m}
+expect:
+  ticksSucceed: true
