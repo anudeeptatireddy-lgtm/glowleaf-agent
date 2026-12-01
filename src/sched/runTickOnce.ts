@@ -38,6 +38,16 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
     return { mode: mailConfigured ? "pipeline" : "heartbeat-only", ...lockResult };
   }
 
+  try {
+    return await runLocked();
+  } finally {
+    // Release the single-instance lease as soon as this tick is done. Without
+    // this the 2-minute lease blocks every other tick for 2 minutes, which
+    // turns a 30-second ticker into a 2-minute reply delay.
+    await client(`UPDATE tick_lock SET lease_until = NULL WHERE id = 1`, []).catch(() => undefined);
+  }
+
+  async function runLocked(): Promise<Record<string, unknown>> {
   const transport = new ImapSmtpTransport(client, {
     imapHost: config.imapHost,
     smtpHost: config.smtpHost,
@@ -67,4 +77,5 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
 
   const result = await runPipelineTick({ client, transport, clock: new SystemClock(), config: pipelineConfig, modelResolver });
   return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", ...result };
+  }
 }
