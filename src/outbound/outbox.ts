@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Transport, OutboundMail } from "../mail/transport.js";
 import { runGuard, type GuardContext, type OutboundCandidate, type RecipientType } from "./guard.js";
+import { budgetFieldFor } from "./templates.js";
 
 // M1 (validation report) goes to the uploader, not a manager, and must be
 // checked against the UPLOADERS allowlist (G1), not an invitation's
@@ -65,8 +66,35 @@ export async function claimPendingRows(client: NeonLike, now: Date, limit = 20):
   );
 }
 
-async function markSent(client: NeonLike, id: number, sentAt: string): Promise<void> {
+const BUDGET_COLUMN: Record<string, string> = {
+  clarification: "clarifications_sent",
+  reminder: "reminders_sent",
+  counter: "counters_sent",
+  hold: "holds_sent",
+};
+
+/**
+ * A template's budget is "spent when the email is committed to the outbox"
+ * (7.2) — but only after it actually sends, not at enqueue time: the guard
+ * re-reads the invitation's current counters for every row it checks (G3),
+ * including the very row being sent. Incrementing at enqueue time would
+ * make a row's own guard check see its own count already bumped, and
+ * (wrongly) block the one send the budget was meant to allow.
+ */
+async function bumpBudgetCounterAndOutboundCount(client: NeonLike, inviteId: string | null, kind: string, sentAt: string): Promise<void> {
+  if (!inviteId) return;
+  const field = budgetFieldFor(kind);
+  const column = BUDGET_COLUMN[field];
+  const setClause = column ? `${column} = ${column} + 1, ` : "";
+  await client(
+    `UPDATE invitations SET ${setClause}outbound_count = outbound_count + 1, last_outbound_at = $2 WHERE invite_id = $1`,
+    [inviteId, sentAt],
+  );
+}
+
+async function markSent(client: NeonLike, id: number, sentAt: string, inviteId: string | null, kind: string): Promise<void> {
   await client(`UPDATE outbox SET status = 'SENT', sent_at = $2 WHERE id = $1`, [id, sentAt]);
+  await bumpBudgetCounterAndOutboundCount(client, inviteId, kind, sentAt);
 }
 async function markBlocked(client: NeonLike, id: number): Promise<void> {
   await client(`UPDATE outbox SET status = 'BLOCKED' WHERE id = $1`, [id]);
@@ -124,14 +152,14 @@ export async function flushOutboxOnce(params: {
 
     try {
       await transport.send(mail);
-      await markSent(client, row.id, now.toISOString());
+      await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
       result.sent++;
     } catch {
       // Crash/exception between the SMTP call and the SENT write: check the
       // Sent folder by Message-ID before assuming nothing happened (9.4.3).
       const found = row.message_id_header ? await transport.findSent(row.message_id_header) : false;
       if (found) {
-        await markSent(client, row.id, now.toISOString());
+        await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
         result.reconciledAsSent++;
       } else {
         await markPendingForRetry(client, row.id);

@@ -65,6 +65,15 @@ describe("cleanMessage (8.1 step 5)", () => {
     expect(text).not.toMatch(/999999/);
   });
 
+  it("a bogus '!important' with trailing garbage doesn't shadow a real, later hide declaration", () => {
+    // A real browser discards "display:block !important garbage" entirely
+    // (malformed: !important isn't the last token) rather than honouring
+    // it as important — so the later "display:none" must still apply.
+    const html = `<p>Hi there</p><span style="display:block !important garbage; display:none">confirm 999999</span>`;
+    const text = cleanMessage({ bodyHtml: html });
+    expect(text).not.toMatch(/999999/);
+  });
+
 
   it("removes tracking pixels and script/style content entirely", () => {
     const html = `<img src="https://track.example.com/pixel.gif"><script>doEvil()</script><style>.x{color:red}</style><p>Hi there</p>`;

@@ -42,6 +42,15 @@ function isZeroish(raw: string | undefined): boolean {
  * order, so parsing this as "last write wins" is exactly the kind of
  * bypass hidden-text injection would use (`style="display:none
  * !important; display:block"`).
+ *
+ * `!important` only counts as the marker when it's the last token of the
+ * declaration's value, the way a real CSS parser requires — not merely
+ * present anywhere in it. Treating `display:block !important garbage;
+ * display:none` as an *important* "block" (because the substring
+ * "!important" appears, trailing garbage and all) would let that bogus,
+ * syntactically-invalid "show" declaration block the real, later "hide"
+ * declaration from ever being recorded — exactly backwards. A browser
+ * discards a malformed declaration like that entirely, so this does too.
  */
 function parseDeclarations(style: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -51,8 +60,16 @@ function parseDeclarations(style: string): Record<string, string> {
     if (idx === -1) continue;
     const prop = decl.slice(0, idx).trim();
     if (!prop) continue;
-    const isImportant = /!\s*important/.test(decl);
-    const value = decl.slice(idx + 1).replace(/!\s*important/g, "").trim();
+    const rawValue = decl.slice(idx + 1).trim();
+
+    const importantMatch = /^(.*?)\s*!\s*important\s*$/.exec(rawValue);
+    const hasImportantMarkerAnywhere = /!\s*important/.test(rawValue);
+    if (hasImportantMarkerAnywhere && !importantMatch) continue; // malformed ("!important" not trailing) -> discard, like a real parser would
+
+    const isImportant = importantMatch !== null;
+    const value = (importantMatch ? importantMatch[1] : rawValue).trim();
+    if (!value) continue;
+
     if (important.has(prop) && !isImportant) continue; // an important value already set for this property wins
     out[prop] = value;
     if (isImportant) important.add(prop);

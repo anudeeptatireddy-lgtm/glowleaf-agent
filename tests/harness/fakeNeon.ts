@@ -137,6 +137,11 @@ export class FakeNeonDb {
       if (row) row.status = "PENDING";
       return [];
     }
+    if (t.startsWith("UPDATE invitations SET") && t.includes("outbound_count = outbound_count + 1")) {
+      // This harness's `invitations` rows don't carry budget-counter
+      // columns (ingestRun tests don't need them) — a harmless no-op here.
+      return [];
+    }
     throw new Error(`FakeNeonDb: unhandled query: ${t}`);
   }
 

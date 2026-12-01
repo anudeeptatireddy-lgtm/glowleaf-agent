@@ -1,0 +1,264 @@
+/**
+ * A fuller in-memory Neon stand-in, purpose-built for the pipelineTick.ts
+ * integration test — it mirrors the real column shapes closely enough that
+ * swapping this for a real Neon branch later should need only query-text
+ * matching, not a different data model. Pattern-matches on SQL text
+ * prefixes (like FakeNeonDb in fakeNeon.ts) rather than parsing SQL for
+ * real, which is fine for the one scenario this file drives; it is not a
+ * general-purpose SQL engine.
+ */
+export class FakeNeonFull {
+  runs: Record<string, any>[] = [];
+  invitations: Record<string, any>[] = [];
+  messages: Record<string, any>[] = [];
+  outbox: Record<string, any>[] = [];
+  escalations: Record<string, any>[] = [];
+  suppression: { email_norm: string; reason: string; source_message_id: string }[] = [];
+  private nextOutboxId = 1;
+
+  client = async (text: string, params: unknown[] = []): Promise<any[]> => this.run(text, params);
+
+  private async run(text: string, params: unknown[]): Promise<any[]> {
+    const t = text.replace(/\s+/g, " ").trim();
+
+    if (t.startsWith("INSERT INTO messages")) {
+      const [message_id_header, in_reply_to, references, from, to, subject, received_at] = params as any[];
+      if (this.messages.some((m) => m.message_id_header === message_id_header)) return [];
+      this.messages.push({
+        direction: "inbound",
+        message_id_header,
+        in_reply_to,
+        references,
+        from,
+        to,
+        subject,
+        received_at,
+        processed_at: null,
+        invite_id: null,
+        attempts: 0,
+      });
+      return [{ id: this.messages.length }];
+    }
+    if (t.startsWith("UPDATE messages SET processed_at = $2, invite_id = $3, attempts")) {
+      const [message_id_header, processed_at, invite_id] = params as any[];
+      const m = this.messages.find((x) => x.message_id_header === message_id_header);
+      if (m) {
+        m.processed_at = processed_at;
+        m.invite_id = invite_id;
+        m.attempts += 1;
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE messages SET processed_at = $2, invite_id = $3")) {
+      const [message_id_header, processed_at, invite_id] = params as any[];
+      const m = this.messages.find((x) => x.message_id_header === message_id_header);
+      if (m) {
+        m.processed_at = processed_at;
+        m.invite_id = invite_id;
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE messages SET processed_at = $2")) {
+      const [message_id_header, processed_at] = params as any[];
+      const m = this.messages.find((x) => x.message_id_header === message_id_header);
+      if (m) m.processed_at = processed_at;
+      return [];
+    }
+    if (t.startsWith("SELECT message_id_header, invite_id FROM messages")) {
+      return this.messages.filter((m) => m.direction === "outbound" && m.invite_id).map((m) => ({ message_id_header: m.message_id_header, invite_id: m.invite_id }));
+    }
+
+    if (t.startsWith("SELECT invite_id, campaign FROM invitations WHERE lower(creator_email)")) {
+      const [email] = params as [string];
+      return this.invitations
+        .filter((i) => i.creator_email.toLowerCase() === email && ["OFFERED", "CLARIFYING", "COUNTERED"].includes(i.phase))
+        .map((i) => ({ invite_id: i.invite_id, campaign: i.campaign }));
+    }
+    if (t.startsWith("SELECT * FROM invitations WHERE invite_id")) {
+      const [inviteId] = params as [string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      return row ? [{ ...row }] : [];
+    }
+    if (t.startsWith("UPDATE invitations SET") && t.includes("phase = COALESCE($2")) {
+      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson] =
+        params as any[];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) {
+        if (phase !== null) row.phase = phase;
+        if (lockedFee !== null) row.locked_fee = lockedFee;
+        if (pendingFee !== null) row.pending_fee = pendingFee;
+        if (escalationOpen !== null) row.escalation_open = escalationOpen;
+        if (escalationReason !== null) row.escalation_reason = escalationReason;
+        if (declineReason !== null) row.decline_reason = declineReason;
+        row.last_inbound_at = lastInboundAt;
+        row.flags_json = { ...row.flags_json, ...JSON.parse(flagsJson) };
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET escalation_open = true")) {
+      const [inviteId] = params as [string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) {
+        row.escalation_open = true;
+        row.escalation_reason = "AGENT_ERROR";
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET") && t.includes("outbound_count = outbound_count + 1")) {
+      const [inviteId, lastOutboundAt] = params as [string, string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) {
+        for (const col of ["clarifications_sent", "reminders_sent", "counters_sent", "holds_sent"]) {
+          if (t.includes(`${col} = ${col} + 1`)) row[col] += 1;
+        }
+        row.outbound_count += 1;
+        row.last_outbound_at = lastOutboundAt;
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE invite_id")) {
+      const [inviteId, closeAt] = params as [string, string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) {
+        row.phase = "NO_RESPONSE";
+        row.close_at = closeAt;
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE run_id")) {
+      const [runId, closeAt] = params as [string, string];
+      for (const row of this.invitations) {
+        if (row.run_id === runId && ["OFFERED", "CLARIFYING", "COUNTERED"].includes(row.phase) && !row.escalation_open) {
+          row.phase = "NO_RESPONSE";
+          row.close_at = closeAt;
+        }
+      }
+      return [];
+    }
+    if (t.startsWith("SELECT invite_id, phase, locked_fee, escalation_open FROM invitations WHERE run_id")) {
+      const [runId] = params as [string];
+      return this.invitations
+        .filter((i) => i.run_id === runId)
+        .sort((a, b) => a.invite_id.localeCompare(b.invite_id))
+        .map((i) => ({ invite_id: i.invite_id, phase: i.phase, locked_fee: i.locked_fee, escalation_open: i.escalation_open }));
+    }
+    if (t.includes("FROM invitations i JOIN runs r")) {
+      const out: Record<string, any>[] = [];
+      for (const inv of this.invitations) {
+        if (!["OFFERED", "CLARIFYING", "COUNTERED"].includes(inv.phase) || inv.escalation_open) continue;
+        const run = this.runs.find((r) => r.run_id === inv.run_id);
+        if (run?.status === "ACTIVE") out.push({ ...inv, first_send_at: run.first_send_at });
+      }
+      return out;
+    }
+
+    if (t.startsWith("SELECT status FROM runs WHERE run_id")) {
+      const [runId] = params as [string];
+      const run = this.runs.find((r) => r.run_id === runId);
+      return run ? [{ status: run.status }] : [];
+    }
+    if (t.startsWith("SELECT decision FROM escalations WHERE invite_id")) {
+      const [inviteId] = params as [string];
+      return this.escalations.filter((e) => e.invite_id === inviteId && e.decision === "HANDLE").map((e) => ({ decision: e.decision }));
+    }
+    if (t.startsWith("SELECT creator_name, campaign FROM invitations WHERE run_id")) {
+      const [runId, inviteId] = params as [string, string];
+      return this.invitations
+        .filter((i) => i.run_id === runId && i.invite_id !== inviteId)
+        .map((i) => ({ creator_name: i.creator_name, campaign: i.campaign }));
+    }
+
+    if (t.startsWith("INSERT INTO suppression")) {
+      const [email_norm, reason, source_message_id] = params as any[];
+      if (!this.suppression.some((s) => s.email_norm === email_norm)) this.suppression.push({ email_norm, reason, source_message_id });
+      return [];
+    }
+    if (t.startsWith("SELECT email_norm FROM suppression")) {
+      return this.suppression.map((s) => ({ email_norm: s.email_norm }));
+    }
+    if (t.startsWith("INSERT INTO escalations")) {
+      const [inviteId, reason, urgent] = params as any[];
+      if (this.escalations.some((e) => e.invite_id === inviteId && e.status === "OPEN")) {
+        throw new Error("duplicate open escalation"); // matches the real unique-partial-index conflict the caller swallows
+      }
+      this.escalations.push({ invite_id: inviteId, reason, urgent, status: "OPEN" });
+      return [];
+    }
+
+    if (t.startsWith("SELECT * FROM runs WHERE status = 'ACTIVE' AND first_send_at")) {
+      return this.runs.filter((r) => r.status === "ACTIVE" && r.first_send_at).map((r) => ({ ...r }));
+    }
+    if (t.startsWith("INSERT INTO outbox") && t.includes("'summary'")) {
+      const [to, body, idempotencyKey] = params as any[];
+      if (this.outbox.some((o) => o.idempotency_key === idempotencyKey)) return [];
+      const row = { id: this.nextOutboxId++, invite_id: null, kind: "summary", to, subject: "Creator outreach summary", body, idempotency_key: idempotencyKey, status: "PENDING", attempts: 0 };
+      this.outbox.push(row);
+      return [{ id: row.id }];
+    }
+    if (t.startsWith("UPDATE runs SET status = 'SUMMARISED'")) {
+      const [runId, summarySentAt] = params as [string, string];
+      const run = this.runs.find((r) => r.run_id === runId);
+      if (run) {
+        run.status = "SUMMARISED";
+        run.summary_sent_at = summarySentAt;
+      }
+      return [];
+    }
+
+    if (t.startsWith("INSERT INTO outbox")) {
+      const [invite_id, kind, to, subject, body, idempotency_key, message_id_header] = params as any[];
+      if (this.outbox.some((o) => o.idempotency_key === idempotency_key)) return [];
+      const row = { id: this.nextOutboxId++, invite_id, kind, to, subject, body, idempotency_key, message_id_header, status: "PENDING", attempts: 0 };
+      this.outbox.push(row);
+      this.messages.push({
+        direction: "outbound",
+        message_id_header,
+        invite_id,
+        from: "agent@glowleaf.example",
+        to,
+        subject,
+        processed_at: new Date().toISOString(),
+      });
+      return [{ id: row.id }];
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'SENDING'")) {
+      const [nowIso, leaseIso, limit] = params as [string, string, number];
+      const now = new Date(nowIso).getTime();
+      const claimable = this.outbox
+        .filter((o) => o.status === "PENDING" || (o.status === "SENDING" && o.lease_until && new Date(o.lease_until).getTime() < now))
+        .slice(0, limit);
+      for (const row of claimable) {
+        row.status = "SENDING";
+        row.lease_until = leaseIso;
+        row.attempts = (row.attempts ?? 0) + 1;
+      }
+      return claimable.map((row) => ({ ...row }));
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'SENT'")) {
+      const [id, sentAt] = params as [number, string];
+      const row = this.outbox.find((o) => o.id === id);
+      if (row) {
+        row.status = "SENT";
+        row.sent_at = sentAt;
+      }
+      return [];
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'BLOCKED'")) {
+      const [id] = params as [number];
+      const row = this.outbox.find((o) => o.id === id);
+      if (row) row.status = "BLOCKED";
+      return [];
+    }
+    if (t.startsWith("UPDATE outbox SET status = 'PENDING'")) {
+      const [id] = params as [number];
+      const row = this.outbox.find((o) => o.id === id);
+      if (row) row.status = "PENDING";
+      return [];
+    }
+    if (t.startsWith("SELECT idempotency_key FROM outbox WHERE status = 'SENT'") || t.startsWith("SELECT idempotency_key, sent_at FROM outbox WHERE status = 'SENT'")) {
+      return this.outbox.filter((o) => o.status === "SENT").map((o) => ({ idempotency_key: o.idempotency_key, sent_at: o.sent_at }));
+    }
+
+    throw new Error(`FakeNeonFull: unhandled query: ${t}`);
+  }
+}

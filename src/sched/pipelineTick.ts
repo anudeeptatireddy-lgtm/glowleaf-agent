@@ -29,6 +29,10 @@ export interface PipelineTickConfig {
   sendMode: "live" | "sandbox" | "dry";
   sandboxAllowlist: string[];
   operatorEmail: string;
+  /** The process-wide kill switch (GLOWLEAF_HALT / `glowleaf halt`) — distinct from a single run's HALTED status. */
+  globalHalt: boolean;
+  sendQuotaStop: number;
+  uploaders: string[];
 }
 
 function toInvitationState(row: any): InvitationState {
@@ -124,6 +128,9 @@ export async function processInbound(client: NeonLike, transport: Transport, now
       continue;
     }
 
+    // counters_sent/clarifications_sent/holds_sent are intentionally not
+    // written here — they're bumped post-send in outbox.ts's markSent, once
+    // the template they gate actually goes out (see its comment).
     await client(
       `UPDATE invitations SET
          phase = COALESCE($2, phase),
@@ -132,11 +139,8 @@ export async function processInbound(client: NeonLike, transport: Transport, now
          escalation_open = COALESCE($5, escalation_open),
          escalation_reason = COALESCE($6, escalation_reason),
          decline_reason = COALESCE($7, decline_reason),
-         counters_sent = COALESCE($8, counters_sent),
-         clarifications_sent = COALESCE($9, clarifications_sent),
-         holds_sent = COALESCE($10, holds_sent),
-         last_inbound_at = $11,
-         flags_json = flags_json || $12::jsonb
+         last_inbound_at = $8,
+         flags_json = flags_json || $9::jsonb
        WHERE invite_id = $1`,
       [
         match.inviteId,
@@ -146,9 +150,6 @@ export async function processInbound(client: NeonLike, transport: Transport, now
         applied.patch.escalationOpen ?? null,
         applied.patch.escalationReason ?? null,
         applied.patch.declineReason ?? null,
-        applied.patch.countersSent ?? null,
-        applied.patch.clarificationsSent ?? null,
-        applied.patch.holdsSent ?? null,
         now.toISOString(),
         JSON.stringify({
           ...(applied.patch.condolenceSent ? { condolenceSent: true } : {}),
@@ -262,7 +263,10 @@ export async function fireDueTimers(client: NeonLike, now: Date, cfg: PipelineTi
         body: rendered.body,
         idempotencyKey: `${row.invite_id}:T07:1`,
       });
-      await client(`UPDATE invitations SET reminders_sent = reminders_sent + 1 WHERE invite_id = $1`, [row.invite_id]);
+      // reminders_sent is bumped post-send (outbox.ts's markSent), not here —
+      // see its comment: incrementing before the guard re-reads the
+      // invitation would make this very send's own budget check see itself
+      // as already spent.
       reminders++;
     } else if (due === "close") {
       await client(`UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE invite_id = $1`, [row.invite_id, now.toISOString()]);
@@ -358,6 +362,10 @@ export async function runPipelineTick(params: {
 
 async function buildGuardContext(client: NeonLike, row: { invite_id: string | null; kind: string }, now: Date, config: PipelineTickConfig): Promise<GuardContext> {
   let invitation: InvitationSnapshot | undefined;
+  let runHalted = false;
+  let isHandledEscalation = false;
+  let otherInvitationIdentifiers: string[] = [];
+
   if (row.invite_id) {
     const rows = await client(`SELECT * FROM invitations WHERE invite_id = $1`, [row.invite_id]);
     if (rows.length > 0) {
@@ -377,20 +385,39 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
         holdsSent: r.holds_sent,
         outboundCount: r.outbound_count,
       };
+
+      const runRows = await client(`SELECT status FROM runs WHERE run_id = $1`, [r.run_id]);
+      runHalted = runRows.length > 0 && runRows[0].status === "HALTED";
+
+      // HANDLE leaves the escalation's status as OPEN ("the status stays
+      // ESCALATED", 7.5) — it's `decision`, not `status`, that records it.
+      const escRows = await client(`SELECT decision FROM escalations WHERE invite_id = $1 AND decision = 'HANDLE' LIMIT 1`, [row.invite_id]);
+      isHandledEscalation = escRows.length > 0;
+
+      const otherRows = await client(`SELECT creator_name, campaign FROM invitations WHERE run_id = $1 AND invite_id <> $2`, [
+        r.run_id,
+        row.invite_id,
+      ]);
+      otherInvitationIdentifiers = otherRows.flatMap((o) => [o.creator_name, o.campaign]).filter(Boolean);
     }
   }
-  const sentRows = await client(`SELECT idempotency_key FROM outbox WHERE status = 'SENT'`, []);
+
+  const sentRows = await client(`SELECT idempotency_key, sent_at FROM outbox WHERE status = 'SENT'`, []);
+  const last24h = sentRows.filter((r) => r.sent_at && now.getTime() - new Date(r.sent_at).getTime() < 24 * 3_600_000);
+
   return {
     sendMode: config.sendMode,
     sandboxAllowlist: config.sandboxAllowlist,
     suppressedEmails: new Set((await client(`SELECT email_norm FROM suppression`, [])).map((r) => r.email_norm)),
     alreadySentIdempotencyKeys: new Set(sentRows.map((r) => r.idempotency_key)),
-    runHalted: false,
-    globalKillSwitch: false,
-    quota24h: { count: 0, stop: 450 },
+    runHalted,
+    globalKillSwitch: config.globalHalt,
+    quota24h: { count: last24h.length, stop: config.sendQuotaStop },
     outboundCap: config.outboundCap,
     budgetCaps: { clarificationCap: 1, reminderCap: 1, counterCap: 1, holdCap: 1 },
     invitation,
-    allowedUploaders: [],
+    isHandledEscalation,
+    otherInvitationIdentifiers,
+    allowedUploaders: config.uploaders,
   };
 }

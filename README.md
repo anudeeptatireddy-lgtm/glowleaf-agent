@@ -90,9 +90,41 @@ A5, A6, A7, A9, A10, A13. 77 tests total, typecheck clean.
 Deferred (no supporting module yet): A8 (events/evidence), A11 (LLM
 determinism), A12 (manager commands) — these land with M4/M5.
 
-Milestones M4–M7 (pipeline/timers, LLM chain, reliability, live smoke
-test) land in that order per PRD section 15; each has its own exit check
-before the next starts.
+**M4 Pipeline and timers** — done: `cleanMessage` (`src/mail/clean.ts`,
+built on `cheerio` + `juice` — a real HTML parser and CSS inliner, not
+regex, since `clean_text` is the one thing an LLM reader would see and
+hidden-text injection specifically targets this step, 12), source
+classification (`src/mail/classify.ts`), thread matching
+(`src/pipeline/threadMatch.ts`), sender verification with an additive
+`Authentication-Results` signal (`src/pipeline/verify.ts`), reconciliation
+with a rules-only fallback since the LLM chain is M5's job
+(`src/pipeline/reconcile.ts`), manager-command parsing
+(`src/pipeline/managerCommands.ts`), the reminder/close/hard-SLA/late-reply
+timers (`src/sched/timers.ts`), and `src/sched/pipelineTick.ts`, which
+wires all of it against Neon + Transport for the real steps 2–7 of the
+tick (ingest handled separately by M1; fetch, process, fire timers, flush
+outbox, send summary). A budget counter (clarifications/counters/
+reminders/holds) is bumped only after a send actually succeeds
+(`outbox.ts`'s `markSent`), not at enqueue time — bumping it earlier made
+the very row being sent see its own count as already spent and block
+itself. Exit check: F4/F5/F9-style anchors (`tests/pipeline.test.ts`,
+`tests/timers.test.ts`, `tests/managerCommands.test.ts`) plus one true
+end-to-end integration (`tests/pipelineTick.test.ts`: offer → reply →
+confirm → reminder → close → hard-SLA summary, with idempotent re-ticking)
+against a fuller in-memory Neon double. 131 tests total, typecheck clean.
+
+Known gaps: ambiguous thread matches (several open invitations, no usable
+signal) are recorded but not yet resolved with T06c; a second escalation
+issue on the same invitation doesn't yet append to the existing thread
+(7.5); manager-command replies aren't routed to PROCEED/DECLINE_EXTRA/
+DROP/HANDLE handling inside the tick yet (the parser and verifier exist
+and are tested standalone); real IMAP roster-ingest-by-email isn't built,
+only the M1 CLI path; the LLM reading is not wired — every reply goes
+through the rules-only fallback (8.4), which M5 replaces.
+
+Milestones M5–M7 (LLM chain, reliability, live smoke test) land in that
+order per PRD section 15; each has its own exit check before the next
+starts.
 
 ## Local setup
 
