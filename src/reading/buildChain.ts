@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { GeminiProvider } from "./providers/gemini.js";
+import { GeminiOpenRouterProvider } from "./providers/geminiOpenRouter.js";
 import { GroqProvider } from "./providers/groq.js";
 import { ProviderLimiter } from "./rateLimiter.js";
 import type { ChainMember } from "./chain.js";
@@ -16,7 +17,9 @@ export function buildChainFromConfig(): ChainMember[] {
   const members: ChainMember[] = [];
   for (const name of config.llmChain) {
     let provider: LlmProvider | null = null;
-    if (name === "gemini" && config.geminiApiKey && config.geminiModel) {
+    if (name === "gemini" && config.geminiBackend === "openrouter" && config.openRouterApiKey && config.geminiModel) {
+      provider = new GeminiOpenRouterProvider(config.openRouterApiKey, config.geminiModel);
+    } else if (name === "gemini" && config.geminiBackend === "google" && config.geminiApiKey && config.geminiModel) {
       provider = new GeminiProvider(config.geminiApiKey, config.geminiModel);
     } else if (name === "groq" && config.groqApiKey && config.groqModel) {
       provider = new GroqProvider(config.groqApiKey, config.groqModel);

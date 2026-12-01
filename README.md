@@ -222,6 +222,11 @@ remaining step needs real credentials and a human sending real replies.
 6. Optionally set `GEMINI_API_KEY`/`GEMINI_MODEL` and/or
    `GROQ_API_KEY`/`GROQ_MODEL` to enable the real LLM chain; without
    them the agent still runs correctly on the rules-only fallback (8.4).
+   If you only have an OpenRouter key rather than a direct Google AI
+   Studio key, set `GEMINI_BACKEND=openrouter`, `OPENROUTER_API_KEY=` your
+   `sk-or-v1-...` key, and `GEMINI_MODEL=` an OpenRouter model id such as
+   `google/gemini-2.5-flash` (check `https://openrouter.ai/api/v1/models`
+   for the current id — it drifts) instead of `GEMINI_API_KEY`.
 7. Run `npm run cli -- selftest` locally (with the same env vars in your
    `.env`) to confirm whichever LLM providers you configured are
    reachable.

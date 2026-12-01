@@ -62,6 +62,11 @@ export const config = {
   llmChain: list("LLM_CHAIN").length ? list("LLM_CHAIN") : ["gemini", "groq"],
   geminiApiKey: str("GEMINI_API_KEY"),
   geminiModel: str("GEMINI_MODEL"),
+  // "openrouter": no direct Google AI Studio key, route Gemini calls through
+  // OpenRouter instead (src/reading/providers/geminiOpenRouter.ts). In this
+  // mode GEMINI_MODEL must be an OpenRouter model id ("google/gemini-...").
+  geminiBackend: str("GEMINI_BACKEND", "google") as "google" | "openrouter",
+  openRouterApiKey: str("OPENROUTER_API_KEY"),
   groqApiKey: str("GROQ_API_KEY"),
   groqModel: str("GROQ_MODEL"),
   llmTimeoutS: num("LLM_TIMEOUT_S", 20),
