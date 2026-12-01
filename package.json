@@ -14,6 +14,7 @@
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4",
     "bad-words": "^4.1.5",
+    "cheerio": "^1.2.0",
     "imapflow": "^1.0.164",
     "mailparser": "^3.7.2",
     "nodemailer": "^6.9.16",
