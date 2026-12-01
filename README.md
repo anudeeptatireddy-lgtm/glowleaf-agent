@@ -57,6 +57,22 @@ this covers the anchors, not an exhaustive 60): structural Excel defects
 packed into one cell) are only partially detected — merged cells and
 hidden rows/cols holding data are caught, the rest are not yet.
 
+**M2 Brain without I/O** — done: the inbound-reply amount grammar
+(`src/amounts/parse.ts` — shorthand, relative asks, follower/phone/date
+exclusions; separate from ingest's stricter roster fee grammar), the
+deterministic detectors (`src/detect/lexicons.ts`, using the maintained
+`bad-words` list rather than a hand-rolled one, per Appendix C), and the
+pure `decide()` policy function (`src/policy/decide.ts`) implementing
+R1–R13 exactly in order, with no I/O. Exit check: the exhaustive policy
+grid (14.4 — standard fees 1/100/10000, every max ratio, every ask from 0
+to max+3, every budget combination, ~220k cases checked in one test) holds
+A1 and A2; F2/F3 anchors pass. 44 tests total.
+
+Known gap: the detector/parser → `Reading` reconciliation (8.5's
+OR-for-safety / AND-for-closing rules) is only prototyped inside the test
+file (`tests/policyAnchors.test.ts`); it becomes its own real module when
+M4 wires the live pipeline and M5 wires the LLM.
+
 Milestones M2–M7 (policy, outbound, pipeline/timers, LLM chain,
 reliability, live smoke test) land in that order per PRD section 15; each
 has its own exit check before the next starts.

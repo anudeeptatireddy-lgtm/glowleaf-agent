@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4",
+    "bad-words": "^4.1.5",
     "imapflow": "^1.0.164",
     "mailparser": "^3.7.2",
     "nodemailer": "^6.9.16",
@@ -21,8 +22,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "@vercel/node": "^3.2.24",
     "@types/nodemailer": "^6.4.17",
+    "@vercel/node": "^3.2.24",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
