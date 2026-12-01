@@ -250,7 +250,10 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         } else {
           const today = todayIST(ctx.now);
           const lead = daysBetween(today, parsed.ymd);
-          if (lead < ctx.minLeadDays) {
+          // Written as a negated >= , not `lead < minLeadDays`, so a NaN lead
+          // (a defect that slips an invalid date past parseDeadlineCell)
+          // fails closed instead of silently passing the `<` comparison.
+          if (!(lead >= ctx.minLeadDays)) {
             issues.push(
               issue("V11", "Invitations", fileRow, "post_deadline", deadlineRaw, "in the past or inside the minimum lead time", `Set a date at least ${ctx.minLeadDays} days from today.`),
             );

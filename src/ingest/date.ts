@@ -77,6 +77,7 @@ function parseNamedMonthDate(s: string): DateParseResult {
 /** PRD 5.5 "Date": real date cell / Excel serial, ISO, named month, or numeric d/m/y. */
 export function parseDeadlineCell(raw: unknown): DateParseResult {
   if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return { ok: false, reason: "unparseable" };
     return { ok: true, ymd: { year: raw.getUTCFullYear(), month: raw.getUTCMonth() + 1, day: raw.getUTCDate() } };
   }
   if (typeof raw === "number") {
