@@ -39,9 +39,25 @@ credential.
 
 ## Status
 
-**M0 Skeleton** (this commit): store schema, injected clock, config,
-SimMail double, CLI (`tick`, `status`), and the scenario test harness.
-Milestones M1–M7 (ingest, policy, outbound, pipeline/timers, LLM chain,
+**M0 Skeleton** — done: store schema, injected clock, config, SimMail
+double, CLI (`tick`, `status`), scenario test harness.
+
+**M1 Ingest** — done: workbook reader (`src/ingest/workbook.ts`), T0
+normalisation (header aliases, blank-cell detection, fee/date/email
+parsers), all 16 blocking rules V01–V16, T1 notes, the validation report
+renderer, and `ingestRun` (file-hash dedupe, overlapping-file handling,
+cross-run V13, terms snapshot into `invitations`). Exit check: F1-style
+scenarios pass (`tests/ingest.test.ts`, `tests/ingestRun.test.ts`), 31
+tests total, and a blocked upload inserts zero invitations. Run it via
+`npm run cli -- ingest <file.xlsx> --uploader <email>`.
+
+Known gaps against the full PRD scenario matrix (14.3 lists 60 F1 cases;
+this covers the anchors, not an exhaustive 60): structural Excel defects
+(transposed layout, two tables on one sheet, strikethrough rows, CSV
+packed into one cell) are only partially detected — merged cells and
+hidden rows/cols holding data are caught, the rest are not yet.
+
+Milestones M2–M7 (policy, outbound, pipeline/timers, LLM chain,
 reliability, live smoke test) land in that order per PRD section 15; each
 has its own exit check before the next starts.
 
