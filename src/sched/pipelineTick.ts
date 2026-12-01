@@ -271,6 +271,61 @@ export async function processInbound(
   return { processed, imapHealthy: true };
 }
 
+/**
+ * Step 1.5: open every freshly-ingested invitation still sitting in QUEUED
+ * by sending its T01 offer at the standard fee (never the max — PRD 7.3/8.2
+ * step 2). ingestRun() only inserts rows as QUEUED; nothing else in the
+ * pipeline ever moved them to OFFERED or sent the opening message, so a real
+ * upload sat inert forever until this was added — a gap invisible to every
+ * test, which all seed their fixtures already in OFFERED. Also sets
+ * runs.first_send_at the first time (nothing else in the codebase sets it
+ * either, and fireDueTimers/maybeSendSummary/runWatchdog all gate on it
+ * being non-null), so a real run's reminder/close timers and summary can
+ * fire at all.
+ */
+async function openQueuedInvitations(client: NeonLike, now: Date, cfg: PipelineTickConfig): Promise<number> {
+  const rows = await client(
+    `SELECT i.* FROM invitations i JOIN runs r ON r.run_id = i.run_id
+     WHERE i.phase = 'QUEUED' AND r.status = 'ACTIVE'`,
+    [],
+  );
+  let opened = 0;
+  for (const row of rows) {
+    // Reply-by time: the close timer (cfg.timers.closeMin) is the real
+    // deadline this system will actually honor, so that's what's quoted
+    // rather than an arbitrary one. Asia/Kolkata matches the templates'
+    // own hardcoded ₹ currency.
+    const replyByAt = new Date(now.getTime() + cfg.timers.closeMin * 60_000);
+    const rendered = renderT01({
+      firstName: row.creator_name,
+      name: row.creator_name,
+      campaign: row.campaign,
+      deliverables: row.deliverables,
+      deadline: row.post_deadline,
+      offer: String(row.standard_fee),
+      replyBy: replyByAt.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" }),
+      inviteId: row.invite_id,
+    });
+
+    const updated = await client(`UPDATE invitations SET phase = 'OFFERED' WHERE invite_id = $1 AND phase = 'QUEUED' RETURNING invite_id`, [
+      row.invite_id,
+    ]);
+    if (updated.length === 0) continue; // raced with something else; skip rather than double-send
+
+    await enqueueOutbox(client, {
+      inviteId: row.invite_id,
+      kind: "T01",
+      to: row.creator_email,
+      subject: rendered.subject,
+      body: rendered.body,
+      idempotencyKey: `${row.invite_id}:T01`,
+    });
+    await client(`UPDATE runs SET first_send_at = COALESCE(first_send_at, $2) WHERE run_id = $1`, [row.run_id, now.toISOString()]);
+    opened++;
+  }
+  return opened;
+}
+
 function budgetKeyFor(template: TemplateId): string {
   // T07 (reminder) isn't part of TemplateId — renderT07 is a dedicated
   // function (templates.ts), handled directly in fireDueTimers, not here.
@@ -396,6 +451,7 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
 }
 
 export interface PipelineTickResult {
+  invitationsOpened: number;
   messagesProcessed: number;
   remindersSent: number;
   closesApplied: number;
@@ -414,6 +470,7 @@ export async function runPipelineTick(params: {
   const { client, transport, clock, config, modelResolver } = params;
   const now = clock.now();
 
+  const invitationsOpened = await openQueuedInvitations(client, now, config);
   const { processed: messagesProcessed, imapHealthy } = await processInbound(client, transport, now, modelResolver);
   const { reminders, closes } = await fireDueTimers(client, now, config, imapHealthy);
   const summarySent = await maybeSendSummary(client, now, config.timers);
@@ -428,6 +485,7 @@ export async function runPipelineTick(params: {
   });
 
   return {
+    invitationsOpened,
     messagesProcessed,
     remindersSent: reminders,
     closesApplied: closes,
@@ -474,7 +532,20 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
         r.run_id,
         row.invite_id,
       ]);
-      otherInvitationIdentifiers = otherRows.flatMap((o) => [o.creator_name, o.campaign]).filter(Boolean);
+      // An identifier that happens to equal THIS invitation's own campaign
+      // or creator name isn't a leak of someone else's data — it's the
+      // ordinary case of one campaign inviting many creators (every
+      // invitation in that run legitimately shares the campaign name, and
+      // every message legitimately names its own creator). Without this
+      // exclusion, G14 would block literally every message in any run with
+      // more than one invitation under the same campaign — the common case,
+      // not an edge case.
+      const ownCampaign = String(r.campaign ?? "").toLowerCase();
+      const ownCreatorName = String(r.creator_name ?? "").toLowerCase();
+      otherInvitationIdentifiers = otherRows
+        .flatMap((o) => [o.creator_name, o.campaign])
+        .filter((id): id is string => Boolean(id))
+        .filter((id) => id.toLowerCase() !== ownCampaign && id.toLowerCase() !== ownCreatorName);
     }
   }
 

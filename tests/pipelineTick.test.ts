@@ -184,4 +184,93 @@ describe("pipelineTick integration (M4 steps 3-7)", () => {
     // ran — i.e. the cursor is only ever advanced past what's durable.
     expect(messagesTableSizeAtConfirmTime).toBe(1);
   });
+
+  it("opens a freshly-ingested QUEUED invitation: sends T01 at the standard fee, moves to OFFERED, and sets the run's first_send_at", async () => {
+    const { db, mail, clock } = setup();
+    // A real ingestRun() only ever inserts QUEUED rows with no outbound
+    // history yet — nothing pre-sends a T01 the way setup()'s default
+    // invitation assumes. This was a real gap: nothing in the pipeline ever
+    // moved a QUEUED invitation forward until openQueuedInvitations was added.
+    db.invitations.push({
+      invite_id: "INV-002",
+      run_id: "RUN1",
+      creator_id: "C002",
+      creator_email: "jordan@example.com",
+      creator_name: "Jordan",
+      campaign: "Launch",
+      deliverables: "1 reel",
+      post_deadline: "2026-12-20",
+      manager_email: "manager@example.com",
+      standard_fee: 8_000,
+      max_fee: 11_000,
+      phase: "QUEUED",
+      escalation_open: false,
+      escalation_reason: null,
+      pending_fee: null,
+      locked_fee: null,
+      decline_reason: null,
+      counters_sent: 0,
+      clarifications_sent: 0,
+      reminders_sent: 0,
+      holds_sent: 0,
+      outbound_count: 0,
+      last_outbound_at: null,
+      last_inbound_at: null,
+      close_at: null,
+      flags_json: {},
+    });
+    db.runs[0].first_send_at = null; // not yet set, as a real brand-new run starts
+
+    const result = await runPipelineTick({ client: db.client, transport: mail, clock, config: cfg });
+
+    expect(result.invitationsOpened).toBe(1);
+    const inv = db.invitations.find((i) => i.invite_id === "INV-002")!;
+    expect(inv.phase).toBe("OFFERED");
+
+    const sent = mail.sent.find((m) => m.subject.includes("[INV-002]"))!;
+    expect(sent).toBeTruthy();
+    expect(sent.body).toContain("8000"); // the standard fee, never the max
+    expect(sent.body).not.toContain("11000");
+
+    expect(db.runs[0].first_send_at).toBe(clock.now().toISOString());
+  });
+
+  it("a second tick never re-sends T01 once the invitation has moved past QUEUED", async () => {
+    const { db, mail, clock } = setup();
+    db.invitations.push({
+      invite_id: "INV-003",
+      run_id: "RUN1",
+      creator_id: "C003",
+      creator_email: "sam@example.com",
+      creator_name: "Sam",
+      campaign: "Launch",
+      deliverables: "1 reel",
+      post_deadline: "2026-12-20",
+      manager_email: "manager@example.com",
+      standard_fee: 9_000,
+      max_fee: 13_000,
+      phase: "QUEUED",
+      escalation_open: false,
+      escalation_reason: null,
+      pending_fee: null,
+      locked_fee: null,
+      decline_reason: null,
+      counters_sent: 0,
+      clarifications_sent: 0,
+      reminders_sent: 0,
+      holds_sent: 0,
+      outbound_count: 0,
+      last_outbound_at: null,
+      last_inbound_at: null,
+      close_at: null,
+      flags_json: {},
+    });
+
+    let result = await runPipelineTick({ client: db.client, transport: mail, clock, config: cfg });
+    expect(result.invitationsOpened).toBe(1);
+
+    result = await runPipelineTick({ client: db.client, transport: mail, clock, config: cfg });
+    expect(result.invitationsOpened).toBe(0); // INV-003 is OFFERED now, not QUEUED
+    expect(mail.sent.filter((m) => m.subject.includes("[INV-003]")).length).toBe(1);
+  });
 });

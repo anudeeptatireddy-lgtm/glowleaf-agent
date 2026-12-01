@@ -142,6 +142,28 @@ export class FakeNeonFull {
         .sort((a, b) => a.invite_id.localeCompare(b.invite_id))
         .map((i) => ({ invite_id: i.invite_id, phase: i.phase, locked_fee: i.locked_fee, escalation_open: i.escalation_open }));
     }
+    if (t.includes("i.phase = 'QUEUED' AND r.status = 'ACTIVE'")) {
+      const out: Record<string, any>[] = [];
+      for (const inv of this.invitations) {
+        if (inv.phase !== "QUEUED") continue;
+        const run = this.runs.find((r) => r.run_id === inv.run_id);
+        if (run?.status === "ACTIVE") out.push({ ...inv });
+      }
+      return out;
+    }
+    if (t.startsWith("UPDATE invitations SET phase = 'OFFERED' WHERE invite_id")) {
+      const [inviteId] = params as [string];
+      const inv = this.invitations.find((i) => i.invite_id === inviteId && i.phase === "QUEUED");
+      if (!inv) return [];
+      inv.phase = "OFFERED";
+      return [{ invite_id: inviteId }];
+    }
+    if (t.startsWith("UPDATE runs SET first_send_at = COALESCE(first_send_at")) {
+      const [runId, nowIso] = params as [string, string];
+      const run = this.runs.find((r) => r.run_id === runId);
+      if (run && !run.first_send_at) run.first_send_at = nowIso;
+      return [];
+    }
     if (t.includes("FROM invitations i JOIN runs r")) {
       const out: Record<string, any>[] = [];
       for (const inv of this.invitations) {
