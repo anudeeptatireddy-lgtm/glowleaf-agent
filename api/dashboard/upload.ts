@@ -16,9 +16,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.status(400).json({ error: "fileBase64 is required" });
     return;
   }
-  const resolvedUploader = typeof uploader === "string" && uploader.trim() ? uploader.trim() : config.uploaders[0];
+  // The dashboard has no login (an explicit, informed choice — see README),
+  // so the request body's `uploader` field is attacker-controlled input, not
+  // an authenticated identity. `uploader` ends up in runs.uploader and is
+  // later trusted elsewhere (e.g. reliability.ts's kill-switch sender check
+  // matches against config.uploaders) — accepting an arbitrary string here
+  // would let anyone impersonate a configured uploader's identity in those
+  // records. Only an UPLOADERS-listed value (or, with none given, the
+  // configured default) may be recorded; the default itself only exists
+  // because UPLOADERS is non-empty, so this can never silently accept
+  // unconfigured input.
+  const requested = typeof uploader === "string" ? uploader.trim().toLowerCase() : "";
+  const resolvedUploader = requested
+    ? config.uploaders.find((u) => u === requested)
+    : config.uploaders[0];
   if (!resolvedUploader) {
-    res.status(400).json({ error: "uploader is required (no UPLOADERS configured to default to)" });
+    res.status(requested ? 403 : 400).json({
+      error: requested
+        ? "uploader is not in the configured UPLOADERS allowlist"
+        : "uploader is required (no UPLOADERS configured to default to)",
+    });
     return;
   }
 
