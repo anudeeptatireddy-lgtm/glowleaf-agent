@@ -34,7 +34,7 @@ jobs:
           queued=0
           while [ $SECONDS -lt $end ]; do
             code=$(curl -s -o /tmp/out.json -w '%{http_code}' --max-time 55 -H "x-tick-secret: $TICK_SECRET" "$TICK_URL" || echo 000)
-            echo "$(date -u +%T) -> $code $(head -c 200 /tmp/out.json 2>/dev/null)"
+            echo "$(date -u +%T) -> $code $(head -c 700 /tmp/out.json 2>/dev/null)"
             if [ $queued -eq 0 ] && [ $SECONDS -ge 240 ]; then
               gh workflow run tick.yml --repo "${{ github.repository }}" && queued=1
             fi

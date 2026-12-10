@@ -237,6 +237,8 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
 
 export interface ProcessInboundResult {
   processed: number;
+  /** Why the mailbox read failed (message only, never credentials), when imapHealthy is false. */
+  imapError?: string;
   /** False when transport.fetchNew() itself threw — IMAP down (11.3): "timers keep running, but closing an invitation as NO_RESPONSE is suppressed... because silence cannot be trusted." */
   imapHealthy: boolean;
 }
@@ -252,8 +254,10 @@ export async function processInbound(
   let inbound;
   try {
     inbound = await transport.fetchNew();
-  } catch {
-    return { processed: 0, imapHealthy: false };
+  } catch (err) {
+    const e = err as { message?: string; responseText?: string; code?: string };
+    const detail = [e.code, e.responseText, e.message].filter(Boolean).join(" | ").slice(0, 300);
+    return { processed: 0, imapHealthy: false, imapError: detail || "unknown mailbox error" };
   }
   let processed = 0;
 
@@ -683,6 +687,8 @@ export interface PipelineTickResult {
   summarySent: boolean;
   outboxFlushed: number;
   outboxBlocked: number;
+  imapHealthy: boolean;
+  imapError?: string;
 }
 
 export async function runPipelineTick(params: {
@@ -697,7 +703,7 @@ export async function runPipelineTick(params: {
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
+  const { processed: messagesProcessed, imapHealthy, imapError } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
   if (!imapHealthy && config.operatorEmail) {
     // Reading the mailbox failed: replies may be sitting unseen. Tell the
     // operator (at most once an hour) instead of failing silently (11.3).
@@ -707,7 +713,7 @@ export async function runPipelineTick(params: {
       to: config.operatorEmail,
       subject: operatorAlertSubject("mailbox unreachable"),
       body: renderOperatorAlertBody({
-        whatFailed: "The agent could not read the mailbox (IMAP), so creator replies may not be getting answered",
+        whatFailed: `The agent could not read the mailbox (IMAP), so creator replies may not be getting answered. Reason: ${imapError ?? "unknown"}`,
         since: now.toISOString(),
         affectedRunsAndInvitations: [],
         whatAgentIsDoing: "Retrying every tick. Closing invitations as NO_RESPONSE is paused until the mailbox is readable.",
@@ -735,6 +741,8 @@ export async function runPipelineTick(params: {
     summarySent,
     outboxFlushed: flush.sent + flush.reconciledAsSent,
     outboxBlocked: flush.blocked,
+    imapHealthy,
+    ...(imapError ? { imapError } : {}),
   };
 }
 
