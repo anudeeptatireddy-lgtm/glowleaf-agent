@@ -239,6 +239,8 @@ export interface ProcessInboundResult {
   processed: number;
   /** Why the mailbox read failed (message only, never credentials), when imapHealthy is false. */
   imapError?: string;
+  /** Coarse, non-sensitive category of the failure (safe to expose in the tick response). */
+  imapErrorKind?: "auth" | "network" | "other";
   /** False when transport.fetchNew() itself threw — IMAP down (11.3): "timers keep running, but closing an invitation as NO_RESPONSE is suppressed... because silence cannot be trusted." */
   imapHealthy: boolean;
 }
@@ -257,7 +259,12 @@ export async function processInbound(
   } catch (err) {
     const e = err as { message?: string; responseText?: string; code?: string };
     const detail = [e.code, e.responseText, e.message].filter(Boolean).join(" | ").slice(0, 300);
-    return { processed: 0, imapHealthy: false, imapError: detail || "unknown mailbox error" };
+    const lower = detail.toLowerCase();
+    const imapErrorKind: "auth" | "network" | "other" =
+      /auth|credential|password|login|invalid/.test(lower) ? "auth"
+      : /econn|enotfound|etimedout|timeout|network|socket|eai_again/.test(lower) ? "network"
+      : "other";
+    return { processed: 0, imapHealthy: false, imapError: detail || "unknown mailbox error", imapErrorKind };
   }
   let processed = 0;
 
@@ -688,7 +695,7 @@ export interface PipelineTickResult {
   outboxFlushed: number;
   outboxBlocked: number;
   imapHealthy: boolean;
-  imapError?: string;
+  imapErrorKind?: "auth" | "network" | "other";
 }
 
 export async function runPipelineTick(params: {
@@ -703,7 +710,7 @@ export async function runPipelineTick(params: {
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy, imapError } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
+  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
   if (!imapHealthy && config.operatorEmail) {
     // Reading the mailbox failed: replies may be sitting unseen. Tell the
     // operator (at most once an hour) instead of failing silently (11.3).
@@ -742,7 +749,7 @@ export async function runPipelineTick(params: {
     outboxFlushed: flush.sent + flush.reconciledAsSent,
     outboxBlocked: flush.blocked,
     imapHealthy,
-    ...(imapError ? { imapError } : {}),
+    ...(imapErrorKind ? { imapErrorKind } : {}),
   };
 }
 
