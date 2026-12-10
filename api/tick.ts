@@ -8,7 +8,11 @@ import { runTickOnce } from "../src/sched/runTickOnce.js";
 // secret stops anyone else from doing the same.
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const key = (req.query.key as string) ?? req.headers["x-tick-secret"];
-  if (!config.tickSecret || key !== config.tickSecret) {
+  // Vercel's own daily cron (a free backstop if the GitHub Actions ticker ever
+  // stalls) authenticates with `Authorization: Bearer $CRON_SECRET`.
+  const cronSecret = process.env.CRON_SECRET;
+  const viaCron = !!cronSecret && req.headers.authorization === `Bearer ${cronSecret}`;
+  if (!viaCron && (!config.tickSecret || key !== config.tickSecret)) {
     res.status(401).json({ error: "unauthorized" });
     return;
   }

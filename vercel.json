@@ -10,5 +10,11 @@
     "api/dashboard/upload.ts": {
       "maxDuration": 30
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/tick",
+      "schedule": "17 3 * * *"
+    }
+  ]
 }
