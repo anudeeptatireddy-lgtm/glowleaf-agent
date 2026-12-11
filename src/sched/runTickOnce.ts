@@ -13,6 +13,7 @@ import { ImapSmtpTransport } from "../mail/imapSmtp.js";
 import { buildChainFromConfig } from "../reading/buildChain.js";
 import { makeModelResolver } from "../reading/resolver.js";
 import { drainLlmDiagnostics } from "../reading/chain.js";
+import { makeAckResolver } from "../reading/ack.js";
 import { NeonReadingCache } from "../reading/cache.js";
 
 export async function runTickOnce(): Promise<Record<string, unknown>> {
@@ -61,14 +62,20 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   // A dead or revoked model key is silent by design (the rules-only reader takes over), so count how often
   // that happened this tick. Counts, plus the provider's short failure reason (status line / error class); never text or a key.
   const llm: { providers: number; readings: number; fallbacks: number; errors?: string[] } = { providers: chain.length, readings: 0, fallbacks: 0 };
+  let lastReadingFromModel = false;
   const modelResolver: typeof baseResolver = baseResolver
     ? async (cleanText, candidates) => {
         const reading = await baseResolver(cleanText, candidates);
+        lastReadingFromModel = reading !== null;
         if (reading) llm.readings += 1;
         else llm.fallbacks += 1;
         return reading;
       }
     : undefined;
+  // The personal touch is only attempted when the model just read this very message: a model that is down or
+  // misconfigured is not asked a second time per reply. Messages are processed one at a time, so the flag is current.
+  const baseAck = chain.length > 0 ? makeAckResolver(chain, config.llmTimeoutS * 1000) : undefined;
+  const ackResolver = baseAck ? async (cleanText: string) => (lastReadingFromModel ? baseAck(cleanText) : null) : undefined;
 
   const pipelineConfig: PipelineTickConfig = {
     timers: {
@@ -87,7 +94,7 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
     uploaders: config.uploaders,
   };
 
-  const result = await runPipelineTick({ client, transport, clock: new SystemClock(), config: pipelineConfig, modelResolver });
+  const result = await runPipelineTick({ client, transport, clock: new SystemClock(), config: pipelineConfig, modelResolver, ackResolver });
   const errors = drainLlmDiagnostics();
   if (errors.length > 0) llm.errors = errors;
   return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", ...result, llm };

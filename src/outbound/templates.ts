@@ -168,6 +168,19 @@ export function insertBeforeSignoff(body: string, clause: string): string {
   return SIGNOFF_RE.test(body) ? body.replace(SIGNOFF_RE, (tail) => `\n\n${clause}${tail}`) : `${body}\n\n${clause}`;
 }
 
+/**
+ * Puts one short personal sentence (see src/reading/ack.ts, already validated) directly under the greeting.
+ * Returns the body unchanged when there is no greeting line to sit under or the email would get long enough to
+ * crowd the guard's 120-word limit.
+ */
+export function withAck(body: string, ack: string | null | undefined): string {
+  if (!ack) return body;
+  const m = /^([^\n]{1,80},)\n\n/.exec(body);
+  if (!m) return body;
+  const out = `${m[1]}\n\n${ack}\n\n${body.slice(m[0].length)}`;
+  return out.trim().split(/\s+/).length > 105 ? body : out;
+}
+
 type Tone = "normal" | "warm" | "soft";
 
 function frame(v: { firstName: string; inviteId: string }, id: string, paragraphs: string, tone: Tone = "normal", opts: { greeting?: boolean } = {}): string {

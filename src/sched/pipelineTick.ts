@@ -13,7 +13,8 @@ import { matchThread } from "../pipeline/threadMatch.js";
 import { processMessage } from "../pipeline/processMessage.js";
 import { applyActions } from "../pipeline/applyActions.js";
 import { dueTimer, hardSlaDue, type TimerConfig } from "./timers.js";
-import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff } from "../outbound/templates.js";
+import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff, withAck } from "../outbound/templates.js";
+import { ACK_TEMPLATES, type AckResolver } from "../reading/ack.js";
 import { renderEscalationBody, escalationSubject } from "../report/escalation.js";
 import { parseManagerCommand } from "../pipeline/managerCommands.js";
 import { verifyManagerCommandSender } from "../pipeline/verify.js";
@@ -302,6 +303,7 @@ export async function processInbound(
   now: Date,
   modelResolver?: ModelResolver,
   operatorEmail?: string,
+  ackResolver?: AckResolver,
 ): Promise<ProcessInboundResult> {
   let inbound;
   try {
@@ -433,6 +435,7 @@ export async function processInbound(
     // 3-attempts-then-quarantine design in 8.1 step 1.
     let applied: ReturnType<typeof applyActions>;
     let cleanText = "";
+    let humanVerified = false; // only a verified human sender's own words may be warmed up
     try {
       const result = await processMessage({
         envelope: {
@@ -447,6 +450,7 @@ export async function processInbound(
         budgets: DEFAULT_BUDGETS,
       });
       cleanText = result.cleanText;
+      humanVerified = result.senderVerified && result.sourceKind === "human";
       applied = applyActions(invitation, result.actions);
     } catch {
       await client(`UPDATE invitations SET escalation_open = true, escalation_reason = 'AGENT_ERROR' WHERE invite_id = $1`, [match.inviteId]);
@@ -509,6 +513,13 @@ export async function processInbound(
       await openEscalationAndNotify(client, freshInv, esc, cleanText, alreadyTold, now).catch(() => undefined);
     }
 
+    // The one personal sentence the model may add (layer 3). Asked for only when a template that replies to the
+    // creator is going out; any failure, refusal or invalid answer just means the template goes out as written.
+    let ack: string | null = null;
+    if (ackResolver && humanVerified && applied.outboxInstructions.some((i) => ACK_TEMPLATES.has(String(i.template)))) {
+      ack = await ackResolver(cleanText).catch(() => null);
+    }
+
     for (const instr of applied.outboxInstructions) {
       if (instr.template === "hold-clause-append") {
         // A holding note on its own only when no other creator email carries it.
@@ -546,6 +557,10 @@ export async function processInbound(
         ...instr.vars,
       };
       const rendered = renderCreatorTemplate(instr.template as TemplateId, vars as any);
+      if (ack && ACK_TEMPLATES.has(String(instr.template))) {
+        rendered.body = withAck(rendered.body, ack);
+        ack = null; // at most one per reply, even if several templates were queued
+      }
       const holdInstr = applied.outboxInstructions.find((i) => i.template === "hold-clause-append");
       if (holdInstr) {
         const clause = renderT08HoldClause({
@@ -777,12 +792,14 @@ export async function runPipelineTick(params: {
   config: PipelineTickConfig;
   /** The LLM chain's resolver (src/reading, M5). Omit to force the rules-only fallback (e.g. in tests). */
   modelResolver?: ModelResolver;
+  /** Optional one-sentence personal touch from the model (src/reading/ack.ts). Omit for template-only mail. */
+  ackResolver?: AckResolver;
 }): Promise<PipelineTickResult> {
-  const { client, transport, clock, config, modelResolver } = params;
+  const { client, transport, clock, config, modelResolver, ackResolver } = params;
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind, fetched, recovered, sweep } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
+  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind, fetched, recovered, sweep } = await processInbound(client, transport, now, modelResolver, config.operatorEmail, ackResolver);
   if (!imapHealthy && config.operatorEmail) {
     // Reading the mailbox failed: replies may be sitting unseen. Tell the
     // operator (at most once an hour) instead of failing silently (11.3).

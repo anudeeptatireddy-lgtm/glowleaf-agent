@@ -24,7 +24,16 @@ export class GroqProvider implements LlmProvider {
         }),
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`Groq request failed: ${res.status}`);
+      if (!res.ok) {
+        // The provider's own short error text says why (bad key, wrong model, quota); neither our prompt nor the key appears in it.
+        let why = "";
+        try {
+          why = String(((await res.json()) as any)?.error?.message ?? "").slice(0, 120);
+        } catch {
+          /* no JSON body */
+        }
+        throw new Error(`Groq request failed: ${res.status}${why ? ` (${why})` : ""}`);
+      }
       const body = (await res.json()) as any;
       const text: string | undefined = body?.choices?.[0]?.message?.content;
       if (!text) throw new Error("Groq returned no text");

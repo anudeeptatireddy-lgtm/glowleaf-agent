@@ -41,9 +41,13 @@ export interface ChainResult {
 const llmDiagnostics: string[] = [];
 
 /** The provider's own status line ("OpenRouter request failed: 401 (User not found)"), or just the error class (AbortError = timeout). */
+export function noteLlmError(err: unknown): void {
+  llmDiagnostics.push(describeLlmError(err));
+}
+
 function describeLlmError(err: unknown): string {
   const m = err instanceof Error ? err.message : "";
-  if (/^(OpenRouter|Gemini|Groq)\b/.test(m)) return m.replace(/sk-[A-Za-z0-9_-]+/g, "[key]").slice(0, 160);
+  if (/^(OpenRouter|Gemini|Groq)\b/.test(m)) return m.replace(/\b(?:sk-|gsk_|AIza)[A-Za-z0-9_-]+/g, "[key]").slice(0, 160);
   return err instanceof Error ? err.name : "error";
 }
 

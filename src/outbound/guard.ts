@@ -73,7 +73,7 @@ export interface GuardContext {
 
 export type GuardResult = { ok: true } | { ok: false; code: string; reason: string };
 
-const BANNED_WORDS = ["maximum", "max", "ceiling", "cap", "limit", "budget", "approved", "up to", "stretch", "roster"];
+export const BANNED_WORDS = ["maximum", "max", "ceiling", "cap", "limit", "budget", "approved", "up to", "stretch", "roster"];
 
 function wordBoundaryRe(phrase: string): RegExp {
   const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

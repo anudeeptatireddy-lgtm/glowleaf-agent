@@ -246,11 +246,19 @@ describe("model-path diagnostics (why the model did not read a reply)", () => {
   it("never lets a key through, and keeps an unrecognised error to its class name (no creator text, no prompt)", async () => {
     drainLlmDiagnostics();
     await run(failWith(new Error("OpenRouter request failed: 400 (bad key sk-or-v1-abcdef123456 supplied)")));
+    const keysSeen = (async () => {
+      await run(failWith(new Error("Gemini request failed: 400 (API key AIzaSyD-fakefakefake123_456 is bad)")));
+      await run(failWith(new Error("Groq request failed: 401 (Invalid key gsk_FAKEfakeFAKE123)")));
+      return drainLlmDiagnostics();
+    })();
+    const otherKeys = await keysSeen;
+    expect(otherKeys.join(" ")).not.toMatch(/AIza|fakefake|gsk_|FAKEfake/);
+    expect(otherKeys.every((x) => x.includes("[key]"))).toBe(true);
+    expect(otherKeys).toHaveLength(3); // OpenRouter, Gemini and Groq key shapes all redacted
     await run(failWith(new SyntaxError('Unexpected token \'h\', "hi riya, my number is 98765" is not valid JSON')));
     const seen = drainLlmDiagnostics();
-    expect(seen.join(" ")).not.toMatch(/sk-or|abcdef|riya|98765/);
+    expect(seen.join(" ")).not.toMatch(/sk-or|abcdef|riya|98765|AIza|fakefake|gsk_|FAKEfake/);
     expect(seen).toContain("SyntaxError");
-    expect(seen.some((x) => x.includes("[key]"))).toBe(true);
   });
 
   it("says so when the model answered but the reading failed validation", async () => {
