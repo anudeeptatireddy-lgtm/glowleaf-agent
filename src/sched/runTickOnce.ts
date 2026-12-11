@@ -100,6 +100,7 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   const errors = drainLlmDiagnostics();
   if (errors.length > 0) llm.errors = errors;
   const quota = quotaSnapshots();
+  if (llm.readings + llm.fallbacks > 0 || llm.errors) console.log("[tick] model:", JSON.stringify({ providers: llm.providers, readings: llm.readings, fallbacks: llm.fallbacks, errors: llm.errors }));
   if (quota.length > 0) llm.quota = quota; // remaining free requests/tokens and when they reset, as the provider reports them
   return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", sendMode: config.sendMode, rosterTrusted: config.trustRoster && config.sendMode === "sandbox", ...result, llm };
   }
