@@ -237,6 +237,8 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
 
 export interface ProcessInboundResult {
   processed: number;
+  /** How many new emails the mailbox returned this tick (count only). */
+  fetched?: number;
   /** Why the mailbox read failed (message only, never credentials), when imapHealthy is false. */
   imapError?: string;
   /** Coarse, non-sensitive category of the failure (safe to expose in the tick response). */
@@ -504,7 +506,7 @@ export async function processInbound(
     processed++;
   }
 
-  return { processed, imapHealthy: true };
+  return { processed, imapHealthy: true, fetched: inbound.length };
 }
 
 /**
@@ -695,6 +697,7 @@ export interface PipelineTickResult {
   outboxFlushed: number;
   outboxBlocked: number;
   imapHealthy: boolean;
+  mailFetched: number;
   imapErrorKind?: "auth" | "network" | "other";
 }
 
@@ -710,7 +713,7 @@ export async function runPipelineTick(params: {
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
+  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind, fetched } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
   if (!imapHealthy && config.operatorEmail) {
     // Reading the mailbox failed: replies may be sitting unseen. Tell the
     // operator (at most once an hour) instead of failing silently (11.3).
@@ -749,6 +752,7 @@ export async function runPipelineTick(params: {
     outboxFlushed: flush.sent + flush.reconciledAsSent,
     outboxBlocked: flush.blocked,
     imapHealthy,
+    mailFetched: fetched ?? 0,
     ...(imapErrorKind ? { imapErrorKind } : {}),
   };
 }

@@ -50,7 +50,7 @@ export async function checkEscalationAccounting(client: NeonLike, now: Date, ope
 
   for (const esc of openEscalations) {
     const sentM2 = await client(
-      `SELECT 1 FROM outbox WHERE invite_id = $1 AND kind = 'escalation' AND status = 'SENT' LIMIT 1`,
+      `SELECT 1 FROM outbox WHERE invite_id = $1 AND kind IN ('escalation','M2') AND status = 'SENT' LIMIT 1`,
       [esc.invite_id],
     );
     if (sentM2.length > 0) continue;
