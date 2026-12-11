@@ -1,4 +1,5 @@
 import type { LlmProvider } from "./types.js";
+import { RateLimitedError, retryAfterMsFrom } from "../quota.js";
 
 /**
  * Gemini via OpenRouter's gateway, for a deployment that only has an
@@ -44,7 +45,9 @@ export class GeminiOpenRouterProvider implements LlmProvider {
         } catch {
           /* no JSON body */
         }
-        throw new Error(`OpenRouter request failed: ${res.status}${why ? ` (${why})` : ""}`);
+        const msg = `OpenRouter request failed: ${res.status}${why ? ` (${why})` : ""}`;
+        if (res.status === 429) throw new RateLimitedError(msg, retryAfterMsFrom(res.headers));
+        throw new Error(msg);
       }
       const body = (await res.json()) as any;
       const text: string | undefined = body?.choices?.[0]?.message?.content;

@@ -8,6 +8,7 @@ import { redactForModel } from "./redact.js";
 import { validateModelOutput, type ValidatedModelOutput } from "./schema.js";
 import { cacheKey, type ReadingCache } from "./cache.js";
 import type { ProviderLimiter } from "./rateLimiter.js";
+import { RateLimitedError } from "./quota.js";
 import type { LlmProvider } from "./providers/types.js";
 import type { ModelReading } from "../pipeline/reconcile.js";
 
@@ -51,6 +52,12 @@ function describeLlmError(err: unknown): string {
   return err instanceof Error ? err.name : "error";
 }
 
+/** A provider that says "rate limited" is left alone for as long as it asked; any other failure counts toward the circuit breaker. */
+export function recordProviderFailure(limiter: ProviderLimiter, err: unknown): void {
+  if (err instanceof RateLimitedError) limiter.tripFor(err.retryAfterMs);
+  else limiter.recordFailure();
+}
+
 export function drainLlmDiagnostics(): string[] {
   return [...new Set(llmDiagnostics.splice(0))].slice(0, 3);
 }
@@ -81,7 +88,7 @@ export async function readWithChain(params: {
         raw = await provider.call(prompt, timeoutMs);
       } catch (err) {
         llmDiagnostics.push(describeLlmError(err));
-        limiter.recordFailure();
+        recordProviderFailure(limiter, err);
         break; // a network/timeout failure moves on to the next provider, not a same-provider retry
       }
 

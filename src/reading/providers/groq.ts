@@ -1,4 +1,5 @@
 import type { LlmProvider } from "./types.js";
+import { noteQuota, RateLimitedError, retryAfterMsFrom } from "../quota.js";
 
 /** Groq free tier, OpenAI-compatible (PRD 13). Never logs the API key or the raw prompt text. */
 export class GroqProvider implements LlmProvider {
@@ -24,6 +25,7 @@ export class GroqProvider implements LlmProvider {
         }),
         signal: controller.signal,
       });
+      noteQuota("groq", res.headers); // the remaining free quota, from Groq's own headers (also sent with a 429)
       if (!res.ok) {
         // The provider's own short error text says why (bad key, wrong model, quota); neither our prompt nor the key appears in it.
         let why = "";
@@ -32,7 +34,9 @@ export class GroqProvider implements LlmProvider {
         } catch {
           /* no JSON body */
         }
-        throw new Error(`Groq request failed: ${res.status}${why ? ` (${why})` : ""}`);
+        const msg = `Groq request failed: ${res.status}${why ? ` (${why})` : ""}`;
+        if (res.status === 429) throw new RateLimitedError(msg, retryAfterMsFrom(res.headers));
+        throw new Error(msg);
       }
       const body = (await res.json()) as any;
       const text: string | undefined = body?.choices?.[0]?.message?.content;

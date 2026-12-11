@@ -8,7 +8,8 @@
 // free text was removed rather than the list lengthened.)
 
 import { runDetectors } from "../detect/lexicons.js";
-import { noteLlmError, type ChainMember } from "./chain.js";
+import { noteLlmError, recordProviderFailure, type ChainMember } from "./chain.js";
+import { quotaIsTight } from "./quota.js";
 import { redactForModel } from "./redact.js";
 
 /** Replies the creator's own words may warm up. Declines, bereavement, bot questions and manager hand-offs never get one. */
@@ -95,6 +96,8 @@ export function buildAckPrompt(redactedText: string): string {
 export function makeAckResolver(chain: ChainMember[], timeoutMs: number): AckResolver {
   return async (cleanText) => {
     if (chain.length === 0 || !ackAllowedFor(cleanText)) return null;
+    // A nice-to-have: when most of the free quota is used, keep what is left for reading replies.
+    if (quotaIsTight()) return null;
     const prompt = buildAckPrompt(redactForModel(cleanText));
     for (const { provider, limiter } of chain) {
       if (!limiter.check().allowed) continue;
@@ -104,7 +107,7 @@ export function makeAckResolver(chain: ChainMember[], timeoutMs: number): AckRes
         raw = await provider.call(prompt, timeoutMs);
       } catch (err) {
         noteLlmError(err);
-        limiter.recordFailure();
+        recordProviderFailure(limiter, err);
         continue;
       }
       limiter.recordSuccess();

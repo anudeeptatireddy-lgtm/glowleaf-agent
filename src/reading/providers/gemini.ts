@@ -1,4 +1,5 @@
 import type { LlmProvider } from "./types.js";
+import { RateLimitedError, retryAfterMsFrom } from "../quota.js";
 
 /** Gemini free tier via AI Studio (PRD 13). Never logs the API key or the raw prompt text. */
 export class GeminiProvider implements LlmProvider {
@@ -30,7 +31,9 @@ export class GeminiProvider implements LlmProvider {
         } catch {
           /* no JSON body */
         }
-        throw new Error(`Gemini request failed: ${res.status}${why ? ` (${why})` : ""}`);
+        const msg = `Gemini request failed: ${res.status}${why ? ` (${why})` : ""}`;
+        if (res.status === 429) throw new RateLimitedError(msg, retryAfterMsFrom(res.headers));
+        throw new Error(msg);
       }
       const body = (await res.json()) as any;
       const text: string | undefined = body?.candidates?.[0]?.content?.parts?.[0]?.text;

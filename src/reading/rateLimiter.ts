@@ -59,6 +59,11 @@ export class ProviderLimiter {
     this.circuitOpenUntil = 0;
   }
 
+  /** The provider itself said "over the limit, wait this long": skip it for exactly that long (never shortens an open circuit). */
+  tripFor(ms: number, now = Date.now()): void {
+    this.circuitOpenUntil = Math.max(this.circuitOpenUntil, now + ms);
+  }
+
   recordFailure(now = Date.now()): void {
     this.consecutiveFailures++;
     if (this.consecutiveFailures >= this.cfg.failureThreshold) {

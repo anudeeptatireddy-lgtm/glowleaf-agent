@@ -14,6 +14,7 @@ import { buildChainFromConfig } from "../reading/buildChain.js";
 import { makeModelResolver } from "../reading/resolver.js";
 import { drainLlmDiagnostics } from "../reading/chain.js";
 import { makeAckResolver } from "../reading/ack.js";
+import { quotaSnapshots, type QuotaSnapshot } from "../reading/quota.js";
 import { NeonReadingCache } from "../reading/cache.js";
 
 export async function runTickOnce(): Promise<Record<string, unknown>> {
@@ -61,7 +62,7 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   const baseResolver = chain.length > 0 ? makeModelResolver(chain, new NeonReadingCache(client), config.llmTimeoutS * 1000) : undefined;
   // A dead or revoked model key is silent by design (the rules-only reader takes over), so count how often
   // that happened this tick. Counts, plus the provider's short failure reason (status line / error class); never text or a key.
-  const llm: { providers: number; readings: number; fallbacks: number; errors?: string[] } = { providers: chain.length, readings: 0, fallbacks: 0 };
+  const llm: { providers: number; readings: number; fallbacks: number; errors?: string[]; quota?: QuotaSnapshot[] } = { providers: chain.length, readings: 0, fallbacks: 0 };
   let lastReadingFromModel = false;
   const modelResolver: typeof baseResolver = baseResolver
     ? async (cleanText, candidates) => {
@@ -97,6 +98,8 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   const result = await runPipelineTick({ client, transport, clock: new SystemClock(), config: pipelineConfig, modelResolver, ackResolver });
   const errors = drainLlmDiagnostics();
   if (errors.length > 0) llm.errors = errors;
+  const quota = quotaSnapshots();
+  if (quota.length > 0) llm.quota = quota; // remaining free requests/tokens and when they reset, as the provider reports them
   return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", ...result, llm };
   }
 }
