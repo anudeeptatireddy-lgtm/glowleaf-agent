@@ -26,6 +26,8 @@ export interface ProcessMessageParams {
   /** A resolved reading, or a resolver (the provider chain, M5) called with the cleaned text + parsed candidates. Omit/null for the rules-only fallback (8.4). */
   model: ModelReading | null | ((cleanText: string, candidates: AmountCandidate[]) => Promise<ModelReading | null>);
   budgets: Budgets;
+  /** The invitation's deliverables text, so "2 reels" can be told apart from the "1 reel" on offer. */
+  deliverables?: string;
 }
 
 export interface ProcessMessageResult {
@@ -36,7 +38,7 @@ export interface ProcessMessageResult {
 }
 
 export async function processMessage(params: ProcessMessageParams): Promise<ProcessMessageResult> {
-  const { envelope, invitation, creatorEmail, model, budgets } = params;
+  const { envelope, invitation, creatorEmail, model, budgets, deliverables } = params;
 
   const sourceKind = classifySource({
     headers: envelope.headers,
@@ -56,6 +58,7 @@ export async function processMessage(params: ProcessMessageParams): Promise<Proc
     offerOnTable: invitation.offerFee,
     senderVerified,
     sourceKind,
+    deliverables,
   });
 
   const actions = decide(invitation, reading, budgets);

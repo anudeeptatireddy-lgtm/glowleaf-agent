@@ -448,6 +448,7 @@ export async function processInbound(
         creatorEmail: invRow.creator_email,
         model: modelResolver ?? null, // rules-only fallback (8.4) when no provider chain is configured
         budgets: DEFAULT_BUDGETS,
+        deliverables: String(invRow.deliverables ?? ""),
       });
       cleanText = result.cleanText;
       humanVerified = result.senderVerified && result.sourceKind === "human";
