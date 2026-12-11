@@ -910,7 +910,8 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
 
   // Uploaded roster addresses may receive mail without being pre-listed. G1 has already pinned a creator/manager
   // recipient to this invitation's own addresses, so this widens nothing beyond "the people the uploader named".
-  const rosterAllowed = config.trustRoster
+  // Sandbox mode only: "dry" must stay dry, so it never gains recipients from a roster.
+  const rosterAllowed = config.trustRoster && config.sendMode === "sandbox"
     ? [invitation?.creatorEmail, invitation?.managerEmail, ...config.uploaders, config.operatorEmail].filter((e): e is string => Boolean(e))
     : [];
 

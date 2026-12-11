@@ -375,6 +375,13 @@ describe("timers and run-level switches", () => {
     expect(sentTo(w, "real.creator@gmail.com").length).toBeGreaterThanOrEqual(2);
   });
 
+  it("dry mode never gains roster recipients: an outsider is still not emailed", async () => {
+    const w = world();
+    addInvitation(w, { phase: "QUEUED", creator_email: "real.creator@gmail.com" });
+    await tick(w, { ...cfg, sendMode: "dry", trustRoster: true });
+    expect(sentTo(w, "real.creator@gmail.com")).toHaveLength(0);
+  });
+
   it("a halted run sends no replies", async () => {
     const w = world();
     const inv = addInvitation(w);
