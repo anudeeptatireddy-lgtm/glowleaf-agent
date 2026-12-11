@@ -40,7 +40,11 @@ const HINDI_WORDS: Record<string, number> = {
 // to be attached to THIS number — directly after it, or introducing it — not merely
 // somewhere nearby, or "I have 50k followers, my fee is 9000" loses the 9000 too.
 const FOLLOWER_AFTER = /^\s*\+?\s*(followers?|views?|likes?|subscribers?|reach)\b/i;
-const FOLLOWER_BEFORE = /(followers?|views?|likes?|subscribers?|reach)\s*(?:count|base)?\s*(?:is|are|of|at|:|=|-)?\s*$/i;
+// A word that labels an audience number right before it. The singular "like"/"view" is deliberately NOT
+// here on its own: "more like 15000", "something like 12k" and "in my view 9000" are fee talk, and
+// treating them as "15000 likes" threw the creator's counter-offer away. The singular only counts with "count".
+const FOLLOWER_BEFORE =
+  /\b(?:followers|subscribers|views|likes|reach|(?:follower|subscriber|view|like)\s+(?:count|base))\s*(?:count|base)?\s*(?:is|are|of|at|:|=|-)?\s*$/i;
 const COUNT_OF_REELS = /^\s*(reels?|posts?|videos?)\b/i;
 const CURRENCY_PREFIX = /^(₹|rs\.?|inr)\b/i;
 const FOREIGN_SYMBOLS = /[$€£]|(\busd\b|\beur\b|\bgbp\b)/i;
@@ -175,7 +179,9 @@ export function parseAmountCandidates(rawCleanText: string): AmountCandidate[] {
 
   // Absolute numerals, with optional currency prefix, grouping, units, /-.
   const absRe =
-    /(₹|rs\.?|inr|\$|€|£)?\s?(\d[\d,]*(?:\.\d+)?)\s*(k|K|thousand|hazaar|l|L|lac|lakh|cr|crore)?\s*(\/-)?/g;
+    // The "rs"/"inr" prefix and the k/l/lac/cr unit must stand as their own words: otherwise the "rs" that ends
+    // "followers" reads as a currency prefix, and the "l" of "5000 likes" / "2 lovely reels" reads as lakh.
+    /((?<![A-Za-z])(?:rs\.?|inr)|[₹$€£])?\s?(\d[\d,]*(?:\.\d+)?)\s*((?:k|K|thousand|hazaar|l|L|lac|lakh|cr|crore)(?=s?(?![A-Za-z])))?s?\s*(\/-)?/g;
   for (const m of cleanText.matchAll(absRe)) {
     const [full, prefix, numPart, unitPart] = m;
     if (!numPart || /^0+$/.test(numPart.replace(/[.,]/g, ""))) continue;

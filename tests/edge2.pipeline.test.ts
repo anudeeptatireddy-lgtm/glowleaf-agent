@@ -383,3 +383,31 @@ describe("timers and run-level switches", () => {
     expect(w.mail.sent.some((m) => m.subject.includes("[INV-LATER]"))).toBe(false);
   });
 });
+
+describe("conversational counter-offers (found live: 'more like 15000' was dropped and escalated)", () => {
+  const COUNTERS = [
+    "Thanks! I was thinking more like 15000 for this one. Can you do that?",
+    "Hey, something like 15000 would work better for me. Is that possible?",
+    "My usual rate is more like 15,000. Would that work?",
+  ];
+  it.each(COUNTERS)("%j gets the one counter at the best offer, never a manager escalation", async (text) => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, text);
+    await settle(w);
+    expect(inv0(w).phase).toBe("COUNTERED");
+    expect(inv0(w).escalation_open ?? false).toBe(false);
+    const mail = sentTo(w, inv.creator_email);
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body).toMatch(/Yes, ₹12,000/);
+  });
+
+  it("an audience number is still not mistaken for a fee: '5000 likes ... Yes 8000' is a plain acceptance", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "My reels get 5000 likes. Yes, 8000 works!");
+    await settle(w);
+    expect(inv0(w).phase).toBe("CONFIRMED");
+    expect(inv0(w).locked_fee).toBe(8000);
+  });
+});

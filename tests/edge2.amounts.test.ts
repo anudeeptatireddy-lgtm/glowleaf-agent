@@ -28,6 +28,24 @@ const CASES: [string, number[]][] = [
   // numbers that are not fees
   ["I have 50k followers, my fee is 9000", [9_000]],
   ["2 posts for 10000", [10_000]],
+  // "like"/"view" as ordinary words are fee talk, not audience labels (found live: "more like 15000" was dropped)
+  ["I was thinking more like 15000 for this one.", [15_000]],
+  ["something like 12000 would be great", [12_000]],
+  ["more like 15k", [15_000]],
+  ["In my view 9000 is fair", [9_000]],
+  // real audience labels still excluded
+  ["my reels get 5000 likes, fee is 9000", [9_000]],
+  ["likes: 5000, fee 9000", [9_000]],
+  ["followers 50000 and rate 9000", [9_000]],
+  ["follower count is 50000, I charge 9000", [9_000]],
+  ["reach 40000, fee 9000", [9_000]],
+  // unit letters and "rs" must be whole words
+  // (a bare "2" stays a low-confidence candidate that leads to a clarifying question; it must never be read as 2 lakh)
+  ["I can do 2 lovely reels for 9000", [2, 9_000]],
+  ["2 crazy ideas, fee 9000", [2, 9_000]],
+  ["12 lakhs", [1_200_000]],
+  ["2 lakh", [200_000]],
+  ["5 crores", [50_000_000]],
   ["Call me on 9876543210, yes 8000", [8_000]],
   ["Reach me on +91 98765 43210. Yes", []],
   ["Meeting on 5 Dec 2026 and the fee is 9000", [9_000]],
