@@ -27,6 +27,8 @@ export interface OutboundMail {
 }
 
 export interface Transport {
+  /** Per-folder summary of the last fetchNew()'s safety sweep, for diagnostics. Optional. */
+  sweepLog?: string[];
   /** Poll for new mail since the stored cursor; never redelivers a Message-ID already seen. */
   fetchNew(): Promise<InboundMail[]>;
   /** Send and return once accepted by the transport (section 9.4). */

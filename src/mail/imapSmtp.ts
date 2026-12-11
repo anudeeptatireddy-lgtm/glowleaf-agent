@@ -33,6 +33,7 @@ export interface ImapSmtpConfig {
 
 const DEFAULT_SENT_FOLDER = "[Gmail]/Sent Mail";
 const DEFAULT_SPAM_FOLDER = "[Gmail]/Spam";
+const DEFAULT_ALL_MAIL_FOLDER = "[Gmail]/All Mail";
 /** The safety sweep re-reads this many days of mail looking for anything the UID cursor never returned. */
 const SWEEP_DAYS = 2;
 /** At most this many recovered messages per tick, so a sweep can never flood a tick. */
@@ -53,6 +54,25 @@ export function normalizeCursorRow(row: { uidvalidity: unknown; last_uid: unknow
   const uidvalidity = row.uidvalidity === null || row.uidvalidity === undefined ? null : Number(row.uidvalidity);
   const lastUid = row.last_uid === null || row.last_uid === undefined ? 0 : Number(row.last_uid);
   return { uidvalidity, lastUid };
+}
+
+/**
+ * True only when the (trusted) Authentication-Results header shows a pass that
+ * is tied to the From domain: dmarc=pass, or dkim=pass signed by the From
+ * domain or one of its parents. A bare dkim=pass / spf=pass proves nothing —
+ * a spoofer can sign with their own domain. Used to decide whether mail Gmail
+ * itself filed as spam is trustworthy enough to act on.
+ */
+export function hasAlignedAuthPass(authResults: string | undefined, fromAddress: string): boolean {
+  if (!authResults) return false;
+  if (/\bdmarc=pass\b/i.test(authResults)) return true;
+  const fromDomain = fromAddress.split("@")[1]?.toLowerCase();
+  if (!fromDomain) return false;
+  for (const m of authResults.matchAll(/dkim=pass\b[^;]*?header\.(?:d|i)=([^\s;]+)/gi)) {
+    const signer = m[1].toLowerCase().replace(/^.*@/, "");
+    if (fromDomain === signer || fromDomain.endsWith("." + signer)) return true;
+  }
+  return false;
 }
 
 /**
@@ -108,6 +128,8 @@ export class ImapSmtpTransport implements Transport {
   private smtp: Transporter;
   /** Set by the fetchNew() call confirmProcessed()'s advances are relative to; single-threaded within one tick. */
   private pendingUidvalidity: number | null = null;
+  /** One short line per swept folder from the last fetchNew(); surfaced in the tick result. */
+  sweepLog: string[] = [];
 
   constructor(private client: NeonLike, private cfg: ImapSmtpConfig) {
     this.smtp = nodemailer.createTransport({
@@ -141,6 +163,7 @@ export class ImapSmtpTransport implements Transport {
       logger: false,
     });
     await imap.connect();
+    this.sweepLog = [];
     const results: InboundMail[] = [];
     try {
       const lock = await imap.getMailboxLock("INBOX");
@@ -184,6 +207,7 @@ export class ImapSmtpTransport implements Transport {
       for (const [folder, subjectFilter] of [
         ["INBOX", undefined],
         [this.cfg.spamFolder ?? DEFAULT_SPAM_FOLDER, "[INV-"],
+        [DEFAULT_ALL_MAIL_FOLDER, "[INV-"], // archived by a filter, or anywhere else the mailbox put it
       ] as const) {
         const budget = SWEEP_MAX - results.filter((r) => r.recoveredFrom).length;
         if (budget <= 0) break;
@@ -223,6 +247,17 @@ export class ImapSmtpTransport implements Transport {
     };
   }
 
+  private async isVerifiedReply(mail: InboundMail): Promise<boolean> {
+    if (!hasAlignedAuthPass(mail.headers["authentication-results"], mail.from)) return false;
+    const refs = `${mail.inReplyTo ?? ""} ${mail.references ?? ""}`.match(/<[^<>\s]+>/g) ?? [];
+    if (refs.length === 0) return false;
+    const rows = await this.client(
+      `SELECT 1 FROM messages WHERE direction = 'outbound' AND message_id_header = ANY($1::text[]) LIMIT 1`,
+      [refs],
+    );
+    return rows.length > 0;
+  }
+
   /**
    * Re-reads the last SWEEP_DAYS of one folder and returns the messages whose
    * Message-ID is in neither `alreadyFetched` (this poll) nor the messages
@@ -241,12 +276,19 @@ export class ImapSmtpTransport implements Transport {
     try {
       lock = await imap.getMailboxLock(folder);
     } catch {
+      this.sweepLog.push(`${folder}: unavailable`);
       return out; // folder missing under this locale/label setup
     }
+    let listed = 0;
+    let candidateCount = 0;
+    let unseenCount = 0;
+    let rejected = 0;
+    let failure = "";
     try {
       const query: Record<string, unknown> = { since: new Date(Date.now() - SWEEP_DAYS * 86_400_000) };
       if (subjectFilter) query.subject = subjectFilter;
       const uids = await imap.search(query, { uid: true });
+      listed = Array.isArray(uids) ? uids.length : 0;
       if (!Array.isArray(uids) || uids.length === 0) return out;
 
       const candidates: { uid: number; messageId: string }[] = [];
@@ -254,6 +296,7 @@ export class ImapSmtpTransport implements Transport {
         const id = m.envelope?.messageId;
         if (id && !alreadyFetched.has(id)) candidates.push({ uid: m.uid, messageId: id });
       }
+      candidateCount = candidates.length;
       if (candidates.length === 0) return out;
 
       const known = new Set(
@@ -262,15 +305,27 @@ export class ImapSmtpTransport implements Transport {
         ),
       );
       const unseen = candidates.filter((c) => !known.has(c.messageId)).slice(0, budget);
+      unseenCount = unseen.length;
       if (unseen.length === 0) return out;
 
       for await (const m of imap.fetch(unseen.map((u) => u.uid), { source: true, uid: true }, { uid: true })) {
-        out.push(await this.parseSource(m.source!, m.uid, undefined, folder));
+        const mail = await this.parseSource(m.source!, m.uid, undefined, folder);
+        // INBOX mail is as trusted here as on the normal path. Anything Gmail
+        // filed as spam is where spoofed mail lives, and recovered mail feeds
+        // the same handlers (STOP, manager replies, thread matching), so it
+        // must prove itself first: an aligned auth pass AND a reply to a
+        // Message-ID we really sent.
+        if (folder !== "INBOX" && !(await this.isVerifiedReply(mail))) {
+          rejected++;
+          continue;
+        }
+        out.push(mail);
       }
-    } catch {
-      // best-effort
+    } catch (err) {
+      failure = ` error=${String((err as Error)?.message ?? err).slice(0, 60)}`;
     } finally {
       lock.release();
+      this.sweepLog.push(`${folder}: listed=${listed} notFetched=${candidateCount} unseen=${unseenCount} rejected=${rejected} recovered=${out.length}${failure}`);
     }
     return out;
   }

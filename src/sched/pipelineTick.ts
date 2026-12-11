@@ -241,6 +241,7 @@ export interface ProcessInboundResult {
   fetched?: number;
   /** Mail the safety sweep found that the UID cursor had never returned (spam-filed or skipped). */
   recovered?: number;
+  sweep?: string[];
   /** Why the mailbox read failed (message only, never credentials), when imapHealthy is false. */
   imapError?: string;
   /** Coarse, non-sensitive category of the failure (safe to expose in the tick response). */
@@ -515,7 +516,7 @@ export async function processInbound(
     processed++;
   }
 
-  return { processed, imapHealthy: true, fetched: inbound.length, recovered: inbound.filter((m) => m.recoveredFrom).length };
+  return { processed, imapHealthy: true, fetched: inbound.length, recovered: inbound.filter((m) => m.recoveredFrom).length, sweep: transport.sweepLog };
 }
 
 /**
@@ -708,6 +709,7 @@ export interface PipelineTickResult {
   imapHealthy: boolean;
   mailFetched: number;
   mailRecovered: number;
+  sweep?: string[];
   imapErrorKind?: "auth" | "network" | "other";
 }
 
@@ -723,7 +725,7 @@ export async function runPipelineTick(params: {
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind, fetched, recovered } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
+  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind, fetched, recovered, sweep } = await processInbound(client, transport, now, modelResolver, config.operatorEmail);
   if (!imapHealthy && config.operatorEmail) {
     // Reading the mailbox failed: replies may be sitting unseen. Tell the
     // operator (at most once an hour) instead of failing silently (11.3).
@@ -764,6 +766,7 @@ export async function runPipelineTick(params: {
     imapHealthy,
     mailFetched: fetched ?? 0,
     mailRecovered: recovered ?? 0,
+    ...(sweep && sweep.length > 0 ? { sweep } : {}),
     ...(imapErrorKind ? { imapErrorKind } : {}),
   };
 }

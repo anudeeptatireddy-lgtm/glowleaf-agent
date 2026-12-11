@@ -5,12 +5,14 @@
 
 import { describe, it, expect, vi } from "vitest";
 
-type FakeMsg = { uid: number; messageId: string; subject: string };
+type FakeMsg = { uid: number; messageId: string; subject: string; auth?: string; inReplyTo?: string; from?: string };
 const store: Record<string, FakeMsg[]> = {};
 
 function raw(m: FakeMsg): Buffer {
   return Buffer.from(
-    `Message-ID: ${m.messageId}\r\nFrom: Creator <creator@example.com>\r\nTo: agent@example.com\r\nSubject: ${m.subject}\r\nDate: Fri, 11 Dec 2026 08:00:00 +0000\r\n\r\nYes, 8000 works.\r\n`,
+    (m.auth ? `Authentication-Results: ${m.auth}\r\n` : "") +
+      (m.inReplyTo ? `In-Reply-To: ${m.inReplyTo}\r\n` : "") +
+      `Message-ID: ${m.messageId}\r\nFrom: Creator <${m.from ?? "creator@example.com"}>\r\nTo: agent@example.com\r\nSubject: ${m.subject}\r\nDate: Fri, 11 Dec 2026 08:00:00 +0000\r\n\r\nYes, 8000 works.\r\n`,
   );
 }
 
@@ -42,11 +44,17 @@ vi.mock("imapflow", () => {
   return { ImapFlow: FakeImap };
 });
 
-import { ImapSmtpTransport } from "../src/mail/imapSmtp.js";
+import { ImapSmtpTransport, hasAlignedAuthPass } from "../src/mail/imapSmtp.js";
+
+const ourOutbound = ["<our-offer@agent>"];
 
 function transport(knownIds: string[], lastUid: number) {
   const client = async (text: string, params: unknown[] = []) => {
     if (text.includes("FROM mail_cursor")) return [{ uidvalidity: "1", last_uid: String(lastUid) }];
+    if (text.includes("direction = 'outbound'")) {
+      const asked = params[0] as string[];
+      return asked.some((id) => ourOutbound.includes(id)) ? [{ "?column?": 1 }] : [];
+    }
     if (text.includes("message_id_header = ANY")) {
       const asked = params[0] as string[];
       return asked.filter((id) => knownIds.includes(id)).map((id) => ({ message_id_header: id }));
@@ -64,7 +72,16 @@ describe("IMAP safety sweep", () => {
       { uid: 11, messageId: "<new@x>", subject: "Re: [INV-5002] normal new mail" },
     ];
     store["[Gmail]/Spam"] = [
-      { uid: 1, messageId: "<spamfiled@x>", subject: "Re: [INV-5013] filtered as spam" },
+      {
+        uid: 1,
+        messageId: "<spamfiled@x>",
+        subject: "Re: [INV-5013] filtered as spam",
+        auth: "mx.google.com; dkim=pass header.i=@example.com header.s=s1 header.b=abc; spf=pass",
+        inReplyTo: "<our-offer@agent>",
+      },
+      { uid: 3, messageId: "<spoofed@x>", subject: "Re: [INV-5013] STOP", auth: "mx.google.com; dkim=fail; spf=fail", inReplyTo: "<our-offer@agent>" },
+      { uid: 4, messageId: "<foreignsig@x>", subject: "Re: [INV-5013] x", auth: "mx.google.com; dkim=pass header.i=@evil.test", inReplyTo: "<our-offer@agent>" },
+      { uid: 5, messageId: "<nothread@x>", subject: "Re: [INV-5013] x", auth: "mx.google.com; dkim=pass header.i=@example.com", inReplyTo: "<someone-elses@x>" },
       { uid: 2, messageId: "<realspam@x>", subject: "Cheap pills" },
     ];
 
@@ -78,6 +95,9 @@ describe("IMAP safety sweep", () => {
     expect(byId.get("<spamfiled@x>")?.recoveredFrom).toBe("[Gmail]/Spam");
     expect(byId.has("<seen@x>")).toBe(false); // already in the DB
     expect(byId.has("<realspam@x>")).toBe(false); // spam without an [INV-] tag is never read
+    expect(byId.has("<spoofed@x>")).toBe(false); // failed auth
+    expect(byId.has("<foreignsig@x>")).toBe(false); // dkim pass, but signed by a domain that isn't the sender's
+    expect(byId.has("<nothread@x>")).toBe(false); // not a reply to anything we sent
     expect(got).toHaveLength(3);
   });
 
@@ -86,5 +106,20 @@ describe("IMAP safety sweep", () => {
     delete store["[Gmail]/Spam"];
     const got = await transport([], 10).fetchNew();
     expect(got.map((m) => m.messageId)).toEqual(["<new@x>"]);
+  });
+});
+
+describe("hasAlignedAuthPass", () => {
+  it("accepts dmarc=pass and a dkim pass signed by the sender's own (or parent) domain", () => {
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=pass (p=NONE) header.from=a.com", "x@a.com")).toBe(true);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.i=@a.com header.s=s", "x@a.com")).toBe(true);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.d=a.com", "x@mail.a.com")).toBe(true);
+  });
+  it("rejects missing, failed, unaligned or look-alike results", () => {
+    expect(hasAlignedAuthPass(undefined, "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=fail header.i=@a.com", "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.i=@evil.test", "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.d=a.com", "x@nota.com")).toBe(false); // suffix is not a parent domain
+    expect(hasAlignedAuthPass("mx.google.com; spf=pass smtp.mailfrom=a.com", "x@a.com")).toBe(false); // spf alone is not enough
   });
 });
