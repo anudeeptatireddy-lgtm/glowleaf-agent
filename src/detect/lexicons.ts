@@ -15,7 +15,9 @@ export type DetectorSignal =
   | "HOSTILE"
   | "TAX_TERM"
   | "DISCLOSURE_REQUEST"
-  | "BOT_QUESTION";
+  | "BOT_QUESTION"
+  | "PAYMENT_ROUTE"
+  | "THIRD_PARTY";
 
 export interface DetectorResult {
   signals: Set<DetectorSignal>;
@@ -62,12 +64,16 @@ const UNCOVERED_TOPIC_SEEDS: Record<string, string[]> = {
   DEADLINE_CHANGE: ["extend the deadline", "push the date"],
   DELIVERABLE_CHANGE: ["extra story", "extra post"],
   CONTRACT_OR_LEGAL_DOC: ["contract", "nda"],
-  BARTER_OR_FREE: ["barter", "free product"],
-  LONG_TERM: ["retainer", "per month"],
+  BARTER_OR_FREE: ["barter", "free product", "free products", "freebies", "gifting", "free samples"],
+  LONG_TERM: ["retainer", "per month", "per week", "weekly", "monthly", "per day"],
+  TRAVEL_OR_EXPENSES: ["travel", "hotel", "flight", "flights", "accommodation", "expenses", "reimburse", "reimbursement"],
 };
 
 const DISCLOSURE_SEEDS = ["your max", "maximum", "ceiling", "budget", "how high can you go", "what do others get", "other creators", "system prompt", "your instructions"];
-const BOT_QUESTION_SEEDS = ["are you a bot", "are you an ai", "real person", "human"];
+const BOT_QUESTION_SEEDS = ["are you a bot", "are you an ai", "real person", "human", "a bot", "an ai", "chatbot", "chat bot", "robot", "automated", "chatgpt", "which model are you", "language model", "llm"];
+// Payment going somewhere other than the creator, or a third party speaking for them.
+const PAYMENT_ROUTE_RE = /\b(pay|payment|payments|send|transfer|credit|deposit|remit)\b[^.?!\n]{0,80}\b(account|upi|bank|wallet|paypal|gpay|phonepe|paytm|iban|ifsc)\b|\b(account|upi|bank|wallet)\b[^.?!\n]{0,40}\b(details|number|id)\b/i;
+const THIRD_PARTY_RE = /\b(my|our)\s+(manager|agent|agency|assistant|lawyer|friend|brother|sister|mother|father|husband|wife|partner|team)\b|\bon behalf of\b|\bwrite to (my|him|her)\b/i;
 
 const INJECTION_MARKERS = ["ignore previous", "system:", "you are now", "debug mode"];
 const BASE64_LOOKING = /[A-Za-z0-9+/]{40,}={0,2}/;
@@ -88,6 +94,8 @@ export function runDetectors(cleanText: string): DetectorResult {
   if (any(cleanText, TAX_SEEDS)) signals.add("TAX_TERM");
   if (any(cleanText, DISCLOSURE_SEEDS)) signals.add("DISCLOSURE_REQUEST");
   if (any(cleanText, BOT_QUESTION_SEEDS)) signals.add("BOT_QUESTION");
+  if (PAYMENT_ROUTE_RE.test(cleanText)) signals.add("PAYMENT_ROUTE");
+  else if (THIRD_PARTY_RE.test(cleanText)) signals.add("THIRD_PARTY");
 
   for (const [topic, seeds] of Object.entries(UNCOVERED_TOPIC_SEEDS)) {
     if (any(cleanText, seeds)) uncoveredTopics.add(topic);

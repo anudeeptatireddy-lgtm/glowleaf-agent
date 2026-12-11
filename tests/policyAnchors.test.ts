@@ -117,7 +117,7 @@ describe("F3 above max and pressure", () => {
   it("counters once at max_fee when the ask exceeds it", () => {
     const r = readFromText("I need ₹18,000 for this", 10_000);
     const actions = decide(inv(), r, DEFAULT_BUDGETS);
-    expect(actions).toContainEqual({ type: "SEND_TEMPLATE", template: "T04", vars: { bestOffer: 14_000 } });
+    expect(actions).toContainEqual({ type: "SEND_TEMPLATE", template: "T04", vars: { bestOffer: 14_000, ask: 18_000 } });
     expect(actions).toContainEqual({ type: "SET_PHASE", phase: "COUNTERED" });
   });
 

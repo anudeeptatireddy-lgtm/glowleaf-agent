@@ -437,6 +437,11 @@ export async function processInbound(
         JSON.stringify({
           ...(applied.patch.condolenceSent ? { condolenceSent: true } : {}),
           ...(applied.patch.calmCloseSent ? { calmCloseSent: true } : {}),
+          ...(() => {
+            const t04 = applied.outboxInstructions.find((i) => i.template === "T04");
+            const ask = Number((t04?.vars as { ask?: unknown } | undefined)?.ask);
+            return Number.isFinite(ask) && ask > 0 ? { creatorAsk: ask } : {};
+          })(),
         }),
       ],
     );
@@ -479,6 +484,8 @@ export async function processInbound(
         deliverables: invRow.deliverables,
         deadline: invRow.post_deadline,
         inviteId: match.inviteId,
+        // The fee currently on the table: what T06/T13/T14 restate to the creator.
+        offer: String(invRow.locked_fee ?? (invRow.phase === "COUNTERED" ? invRow.max_fee : invRow.standard_fee)),
         ...instr.vars,
       };
       const rendered = renderCreatorTemplate(instr.template as TemplateId, vars as any);
@@ -775,7 +782,7 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
         maxFee: r.max_fee,
         offerOnTable: r.locked_fee ?? (r.phase === "COUNTERED" ? r.max_fee : r.standard_fee),
         lockedFee: r.locked_fee,
-        creatorVerifiedFigure: null,
+        creatorVerifiedFigure: typeof r.flags_json?.creatorAsk === "number" ? r.flags_json.creatorAsk : null,
         countersSent: r.counters_sent,
         clarificationsSent: r.clarifications_sent,
         remindersSent: r.reminders_sent,

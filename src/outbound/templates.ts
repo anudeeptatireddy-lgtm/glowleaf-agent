@@ -119,7 +119,7 @@ export function renderCreatorTemplate(id: TemplateId, v: CreatorTemplateVars): R
       break;
     case "T06b":
       body = sign(
-        `Hi ${v.firstName},\n\nThanks for your reply. So we read it correctly, could you tell us the fee you have in mind as one total in rupees for ${v.deliverables}? For example: ₹12,000.`,
+        `Hi ${v.firstName},\n\nThanks for your reply. So we read it correctly, could you tell us the fee you have in mind as one total in rupees for ${v.deliverables}? Just one number is all we need.`,
       );
       break;
     case "T06c":
@@ -129,7 +129,7 @@ export function renderCreatorTemplate(id: TemplateId, v: CreatorTemplateVars): R
       break;
     case "T06d":
       body = sign(
-        `Hi ${v.firstName},\n\nThanks for your reply. Could you give us one total fee for ${v.deliverables}, rather than a price per item? For example: ₹12,000.`,
+        `Hi ${v.firstName},\n\nThanks for your reply. Could you give us one total fee for ${v.deliverables}, rather than a price per item? Just one number is all we need.`,
       );
       break;
     case "T11":

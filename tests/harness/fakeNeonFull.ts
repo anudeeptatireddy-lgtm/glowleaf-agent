@@ -262,7 +262,7 @@ export class FakeNeonFull {
     }
     if (t.startsWith("SELECT 1 FROM outbox WHERE invite_id")) {
       const [inviteId] = params as [string];
-      const found = this.outbox.some((o) => o.invite_id === inviteId && o.kind === "escalation" && o.status === "SENT");
+      const found = this.outbox.some((o) => o.invite_id === inviteId && (o.kind === "escalation" || o.kind === "M2") && ["SENT", "PENDING", "SENDING"].includes(o.status));
       return found ? [{ "?column?": 1 }] : [];
     }
     if (t.startsWith("INSERT INTO outbox") && t.includes("'summary'")) {

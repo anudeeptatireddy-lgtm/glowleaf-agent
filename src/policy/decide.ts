@@ -157,7 +157,7 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
     if (inv.countersSent < budgets.counterCap) {
       if (!outboundRoomLeft(inv, budgets)) return [{ type: "CLOSE", declineReason: "price" }];
       return [
-        { type: "SEND_TEMPLATE", template: "T04", vars: { bestOffer: inv.maxFee } },
+        { type: "SEND_TEMPLATE", template: "T04", vars: { bestOffer: inv.maxFee, ask: a } },
         { type: "SET_PHASE", phase: "COUNTERED" },
       ];
     }

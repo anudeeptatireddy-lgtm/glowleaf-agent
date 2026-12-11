@@ -34,7 +34,10 @@ const HINDI_WORDS: Record<string, number> = {
   unnis: 19, bees: 20, sau: 100, hazaar: 1_000,
 };
 
-const FOLLOWER_WORDS = /(followers?|views?|likes?|subscribers?|reach|reels?)/i;
+// "reel(s)" is the deliverable in this business ("11000 for a reel"), so it only
+// marks a count when it directly follows the number ("200 reels").
+const FOLLOWER_WORDS = /(followers?|views?|likes?|subscribers?|reach)/i;
+const COUNT_OF_REELS = /^\s*(reels?|posts?|videos?)\b/i;
 const CURRENCY_PREFIX = /^(₹|rs\.?|inr)\b/i;
 const FOREIGN_SYMBOLS = /[$€£]|(\busd\b|\beur\b|\bgbp\b)/i;
 
@@ -100,9 +103,13 @@ function parseNumberWords(text: string): { value: number; span: string } | null 
       matched++;
       i++;
     }
-    if (matched > 0) {
+    // A bare small number word ("do" = 2 in Hindi, "one", "ten") is almost
+    // always ordinary prose ("I can't do this one"), not a fee: only a word
+    // number that reaches the hundreds is a plausible fee. Keep scanning.
+    if (matched > 0 && total + current >= 100) {
       return { value: total + current, span: tokens.slice(start, start + matched).join(" ") };
     }
+    if (matched > 1) start += matched - 1;
   }
   return null;
 }
@@ -150,7 +157,7 @@ export function parseAmountCandidates(cleanText: string): AmountCandidate[] {
     const end = start + full.length;
     if (looksLikePhoneOrDate(cleanText, start, end)) continue;
     const nearbyWindow = cleanText.slice(Math.max(0, start - 20), Math.min(cleanText.length, end + 20));
-    if (FOLLOWER_WORDS.test(nearbyWindow)) continue;
+    if (FOLLOWER_WORDS.test(nearbyWindow) || COUNT_OF_REELS.test(cleanText.slice(end))) continue;
     if (/%/.test(cleanText.slice(end, end + 2)) && !/more|extra|higher/i.test(nearbyWindow)) continue; // bare percent
 
     const flags: AmountFlag[] = [];
