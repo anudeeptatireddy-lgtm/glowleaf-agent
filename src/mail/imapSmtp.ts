@@ -57,20 +57,59 @@ export function normalizeCursorRow(row: { uidvalidity: unknown; last_uid: unknow
 }
 
 /**
- * True only when the (trusted) Authentication-Results header shows a pass that
- * is tied to the From domain: dmarc=pass, or dkim=pass signed by the From
- * domain or one of its parents. A bare dkim=pass / spf=pass proves nothing —
- * a spoofer can sign with their own domain. Used to decide whether mail Gmail
+ * Splits an Authentication-Results value (RFC 8601) into its method results.
+ * Parenthesised comments are removed first (they can hold arbitrary text such
+ * as "(dmarc=pass)" or an ARC note), then the value is split on ";" — the
+ * first piece is the authserv-id — and every remaining piece is read as
+ * `method=result prop.name=value ...`, with its properties kept inside its own
+ * entry so one method's properties can never be attributed to another.
+ */
+export function parseAuthResults(value: string): { method: string; result: string; props: Record<string, string> }[] {
+  let stripped = "";
+  let depth = 0;
+  for (const ch of value) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) stripped += ch;
+  }
+  const entries: { method: string; result: string; props: Record<string, string> }[] = [];
+  for (const piece of stripped.split(";").slice(1)) {
+    const tokens = piece.trim().split(/\s+/).filter(Boolean);
+    const head = /^([a-z0-9-]+)=([a-z]+)$/i.exec(tokens[0] ?? "");
+    if (!head) continue;
+    const props: Record<string, string> = {};
+    for (const t of tokens.slice(1)) {
+      const kv = /^([a-z0-9-]+\.[a-z0-9-]+)=(.+)$/i.exec(t);
+      if (kv) props[kv[1].toLowerCase()] = kv[2].replace(/^"|"$/g, "");
+    }
+    entries.push({ method: head[1].toLowerCase(), result: head[2].toLowerCase(), props });
+  }
+  return entries;
+}
+
+/**
+ * True only when the (trusted) Authentication-Results header carries a
+ * top-level pass tied to the From domain: a `dmarc=pass` whose header.from is
+ * the From domain, or a `dkim=pass` whose own header.d / header.i is the From
+ * domain or one of its parents. A bare dkim/spf pass proves nothing (a
+ * spoofer can sign with their own domain), and text in comments or in another
+ * method's properties is never consulted. Used to decide whether mail Gmail
  * itself filed as spam is trustworthy enough to act on.
  */
 export function hasAlignedAuthPass(authResults: string | undefined, fromAddress: string): boolean {
   if (!authResults) return false;
-  if (/\bdmarc=pass\b/i.test(authResults)) return true;
   const fromDomain = fromAddress.split("@")[1]?.toLowerCase();
   if (!fromDomain) return false;
-  for (const m of authResults.matchAll(/dkim=pass\b[^;]*?header\.(?:d|i)=([^\s;]+)/gi)) {
-    const signer = m[1].toLowerCase().replace(/^.*@/, "");
-    if (fromDomain === signer || fromDomain.endsWith("." + signer)) return true;
+  for (const entry of parseAuthResults(authResults)) {
+    if (entry.result !== "pass") continue;
+    if (entry.method === "dmarc") {
+      if (entry.props["header.from"]?.toLowerCase() === fromDomain) return true;
+    } else if (entry.method === "dkim") {
+      const signing = entry.props["header.d"] ?? entry.props["header.i"];
+      if (!signing) continue;
+      const signer = signing.toLowerCase().replace(/^.*@/, "");
+      if (signer && (fromDomain === signer || fromDomain.endsWith("." + signer))) return true;
+    }
   }
   return false;
 }

@@ -122,4 +122,24 @@ describe("hasAlignedAuthPass", () => {
     expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.d=a.com", "x@nota.com")).toBe(false); // suffix is not a parent domain
     expect(hasAlignedAuthPass("mx.google.com; spf=pass smtp.mailfrom=a.com", "x@a.com")).toBe(false); // spf alone is not enough
   });
+  it("is not fooled by comments, other methods' properties, or a mismatched header.from", () => {
+    // a "pass" that only appears inside a comment
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=fail (dmarc=pass header.from=a.com) header.from=a.com", "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; arc=pass (dkim=pass header.d=a.com); dkim=fail header.d=a.com", "x@a.com")).toBe(false);
+    // dmarc pass for a different From domain than the one on the message
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=pass (p=NONE) header.from=evil.test", "x@a.com")).toBe(false);
+    // dmarc pass with no header.from to tie it to the sender
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=pass", "x@a.com")).toBe(false);
+    // header.d belonging to another method's entry must not count for dkim
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.d=evil.test; spf=pass header.d=a.com", "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=fail header.d=a.com; dkim=pass header.d=evil.test", "x@a.com")).toBe(false);
+    // a pass entry with no signing domain at all
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass", "x@a.com")).toBe(false);
+  });
+  it("still accepts a realistic Gmail header", () => {
+    const real =
+      "mx.google.com; dkim=pass header.i=@mesaschool.co header.s=google header.b=Ab12; spf=pass (google.com: domain of x@mesaschool.co designates 1.2.3.4 as permitted sender) smtp.mailfrom=x@mesaschool.co; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=mesaschool.co";
+    expect(hasAlignedAuthPass(real, "x@mesaschool.co")).toBe(true);
+    expect(hasAlignedAuthPass(real, "x@pg27.mesaschool.co")).toBe(true); // dkim signer is a parent of the From domain
+  });
 });
