@@ -50,8 +50,12 @@ export async function checkEscalationAccounting(client: NeonLike, now: Date, ope
 
   for (const esc of openEscalations) {
     const sentM2 = await client(
-      `SELECT 1 FROM outbox WHERE invite_id = $1 AND kind IN ('escalation','M2') AND status IN ('SENT','PENDING','SENDING') LIMIT 1`,
-      [esc.invite_id],
+      // SENT counts. PENDING/SENDING counts only briefly (the M2 may simply not
+      // have been flushed yet); a row stuck in flight longer than the grace
+      // window must raise the alert rather than hide a real failure.
+      `SELECT 1 FROM outbox WHERE invite_id = $1 AND kind IN ('escalation','M2')
+         AND (status = 'SENT' OR (status IN ('PENDING','SENDING') AND created_at > $2)) LIMIT 1`,
+      [esc.invite_id, new Date(now.getTime() - 10 * 60_000).toISOString()],
     );
     if (sentM2.length > 0) continue;
 

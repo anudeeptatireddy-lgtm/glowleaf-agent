@@ -261,8 +261,13 @@ export class FakeNeonFull {
       return this.escalations.filter((e) => e.status === "OPEN").map((e) => ({ invite_id: e.invite_id, reason: e.reason }));
     }
     if (t.startsWith("SELECT 1 FROM outbox WHERE invite_id")) {
-      const [inviteId] = params as [string];
-      const found = this.outbox.some((o) => o.invite_id === inviteId && (o.kind === "escalation" || o.kind === "M2") && ["SENT", "PENDING", "SENDING"].includes(o.status));
+      const [inviteId, graceCutoff] = params as [string, string | undefined];
+      const found = this.outbox.some(
+        (o) =>
+          o.invite_id === inviteId &&
+          (o.kind === "escalation" || o.kind === "M2") &&
+          (o.status === "SENT" || (["PENDING", "SENDING"].includes(o.status) && (!o.created_at || !graceCutoff || o.created_at > graceCutoff))),
+      );
       return found ? [{ "?column?": 1 }] : [];
     }
     if (t.startsWith("INSERT INTO outbox") && t.includes("'summary'")) {
