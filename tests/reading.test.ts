@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { validateModelOutput } from "../src/reading/schema.js";
-import { readWithChain, toModelReading } from "../src/reading/chain.js";
+import { drainLlmDiagnostics, readWithChain, toModelReading } from "../src/reading/chain.js";
 import { redactForModel } from "../src/reading/redact.js";
 import { ProviderLimiter } from "../src/reading/rateLimiter.js";
 import { InMemoryReadingCache } from "../src/reading/cache.js";
@@ -227,5 +227,43 @@ describe("ProviderLimiter (rate limit, daily cap, circuit breaker)", () => {
     l.recordAttempt(0);
     l.recordAttempt(0);
     expect(l.check(0)).toEqual({ allowed: false, reason: "daily_cap" });
+  });
+});
+
+describe("model-path diagnostics (why the model did not read a reply)", () => {
+  const limiter = () => new ProviderLimiter({ requestsPerMinute: 10, dailyCap: 100, failureThreshold: 5, cooldownMs: 60_000 });
+  const failWith = (err: Error) => ({ name: "fail", call: async () => { throw err; } });
+  const run = (provider: any) =>
+    readWithChain({ cleanText: "I can do 12000", candidates: parseAmountCandidates("I can do 12000"), chain: [{ provider, limiter: limiter() }], cache: new InMemoryReadingCache(), timeoutMs: 1000 });
+
+  it("reports the gateway's own status line when a key is dead", async () => {
+    drainLlmDiagnostics();
+    await run(failWith(new Error("OpenRouter request failed: 401 (User not found)")));
+    expect(drainLlmDiagnostics()).toEqual(["OpenRouter request failed: 401 (User not found)"]);
+    expect(drainLlmDiagnostics()).toEqual([]); // drained
+  });
+
+  it("never lets a key through, and keeps an unrecognised error to its class name (no creator text, no prompt)", async () => {
+    drainLlmDiagnostics();
+    await run(failWith(new Error("OpenRouter request failed: 400 (bad key sk-or-v1-abcdef123456 supplied)")));
+    await run(failWith(new SyntaxError('Unexpected token \'h\', "hi riya, my number is 98765" is not valid JSON')));
+    const seen = drainLlmDiagnostics();
+    expect(seen.join(" ")).not.toMatch(/sk-or|abcdef|riya|98765/);
+    expect(seen).toContain("SyntaxError");
+    expect(seen.some((x) => x.includes("[key]"))).toBe(true);
+  });
+
+  it("says so when the model answered but the reading failed validation", async () => {
+    drainLlmDiagnostics();
+    const adversarial = new FakeLlm();
+    adversarial.adversarial = "bogus_candidate_id";
+    await run(adversarial);
+    expect(drainLlmDiagnostics()[0]).toMatch(/did not match the reading schema/);
+  });
+
+  it("de-duplicates and caps the list so one bad key cannot flood the tick result", async () => {
+    drainLlmDiagnostics();
+    for (let i = 0; i < 6; i++) await run(failWith(new Error(`OpenRouter request failed: 401 (User not found)`)));
+    expect(drainLlmDiagnostics()).toHaveLength(1);
   });
 });

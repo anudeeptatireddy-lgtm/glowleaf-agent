@@ -36,7 +36,16 @@ export class GeminiOpenRouterProvider implements LlmProvider {
         }),
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`OpenRouter request failed: ${res.status}`);
+      if (!res.ok) {
+        // The gateway's own error text ("No endpoints found for ...", "User not found") says why; our prompt and key never appear in it.
+        let why = "";
+        try {
+          why = String(((await res.json()) as any)?.error?.message ?? "").slice(0, 120);
+        } catch {
+          /* no JSON body */
+        }
+        throw new Error(`OpenRouter request failed: ${res.status}${why ? ` (${why})` : ""}`);
+      }
       const body = (await res.json()) as any;
       const text: string | undefined = body?.choices?.[0]?.message?.content;
       if (!text) throw new Error("OpenRouter returned no text");

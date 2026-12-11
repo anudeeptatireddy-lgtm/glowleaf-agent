@@ -36,6 +36,21 @@ export interface ChainResult {
   cacheHit: boolean;
 }
 
+// Why the model path failed this process, as short key-free text, for the tick result. Without this a dead or
+// misconfigured key is indistinguishable from "the model had nothing to add".
+const llmDiagnostics: string[] = [];
+
+/** The provider's own status line ("OpenRouter request failed: 401 (User not found)"), or just the error class (AbortError = timeout). */
+function describeLlmError(err: unknown): string {
+  const m = err instanceof Error ? err.message : "";
+  if (/^(OpenRouter|Gemini|Groq)\b/.test(m)) return m.replace(/sk-[A-Za-z0-9_-]+/g, "[key]").slice(0, 160);
+  return err instanceof Error ? err.name : "error";
+}
+
+export function drainLlmDiagnostics(): string[] {
+  return [...new Set(llmDiagnostics.splice(0))].slice(0, 3);
+}
+
 export async function readWithChain(params: {
   cleanText: string;
   candidates: AmountCandidate[];
@@ -60,7 +75,8 @@ export async function readWithChain(params: {
       let raw: unknown;
       try {
         raw = await provider.call(prompt, timeoutMs);
-      } catch {
+      } catch (err) {
+        llmDiagnostics.push(describeLlmError(err));
         limiter.recordFailure();
         break; // a network/timeout failure moves on to the next provider, not a same-provider retry
       }
@@ -71,7 +87,10 @@ export async function readWithChain(params: {
         await cache.set(key, validated.value);
         return { output: validated.value, providerUsed: provider.name, cacheHit: false };
       }
-      if (attempt === 2) limiter.recordFailure(); // invalid schema even after the one retry: treat as a provider failure
+      if (attempt === 2) {
+        llmDiagnostics.push(`${provider.name}: reply did not match the reading schema`);
+        limiter.recordFailure(); // invalid schema even after the one retry: treat as a provider failure
+      }
     }
   }
 
