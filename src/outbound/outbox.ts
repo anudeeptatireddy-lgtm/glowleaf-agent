@@ -178,6 +178,22 @@ export async function flushOutboxOnce(params: {
       }
     }
 
+    // Follow-ups to a manager (the command help, notices) belong inside the
+    // escalation thread. Without these headers a manager who answers THAT
+    // message ("PROCEED") produces a chain that never reaches the thread
+    // root, and the command is silently ignored.
+    if (!inReplyTo && row.invite_id && row.kind !== "M2" && recipientTypeFor(row.kind) === "manager") {
+      const rootRows = await client(
+        `SELECT thread_root_message_id FROM escalations WHERE invite_id = $1 AND thread_root_message_id IS NOT NULL ORDER BY id DESC LIMIT 1`,
+        [row.invite_id],
+      );
+      const rootId = rootRows[0]?.thread_root_message_id as string | undefined;
+      if (rootId && rootId !== row.message_id_header) {
+        inReplyTo = rootId;
+        references = rootId;
+      }
+    }
+
     const mail: OutboundMail = {
       to: row.to,
       subject: row.subject,

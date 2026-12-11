@@ -67,6 +67,10 @@ function toInvitationState(row: any): InvitationState {
 
 
 function topicLabelFromReason(reason: string | null | undefined): string {
+  // The label is spliced into the manager's command menu ("... is not possible") and the creator-facing
+  // hold/decline notes, so a reason that is not a topic must not be read out as one.
+  if (reason === "FEE_CHANGE_AFTER_CONFIRM") return "the fee change";
+  if (reason === "UNVERIFIED_SENDER" || reason === "AGENT_ERROR") return "that";
   const t = (reason ?? "").split(":")[1] ?? reason ?? "that";
   return t.toLowerCase().replace(/_/g, " ") || "that";
 }
@@ -133,6 +137,34 @@ async function openEscalationAndNotify(
 type NeonClient = NeonLike;
 
 /**
+ * The message-ids a reply is "in reply to", widened through our own stored
+ * mail. Only rows that are ours (outbound) or from the replying manager are
+ * followed, so a creator's mail can never bridge a chain to an escalation.
+ */
+async function expandThreadIds(client: NeonClient, start: string[], managerFrom: string): Promise<string[]> {
+  const seen = new Set(start);
+  let frontier = [...start];
+  for (let depth = 0; depth < 4 && frontier.length > 0; depth++) {
+    const rows = await client(
+      `SELECT in_reply_to, "references" FROM messages
+        WHERE message_id_header = ANY($1::text[]) AND (direction = 'outbound' OR lower("from") = $2)`,
+      [frontier, managerFrom],
+    );
+    const next: string[] = [];
+    for (const r of rows) {
+      for (const id of `${r.in_reply_to ?? ""} ${r.references ?? ""}`.match(/<[^<>\s]+>/g) ?? []) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return [...seen];
+}
+
+/**
  * A reply from an invitation's manager inside its escalation thread (7.5, C13/C14):
  * PROCEED / DECLINE_EXTRA / DROP / HANDLE on the first line. Returns true when the
  * message was a manager message (acted on, refused or answered with help), so the
@@ -140,23 +172,34 @@ type NeonClient = NeonLike;
  */
 async function handleManagerMessage(client: NeonClient, mail: any, now: Date): Promise<boolean> {
   const escRows = await client(
-    `SELECT e.id, e.invite_id, e.reason, e.thread_root_message_id, i.manager_email
+    `SELECT e.id, e.invite_id, e.reason, e.status, e.thread_root_message_id, i.manager_email
        FROM escalations e JOIN invitations i ON i.invite_id = e.invite_id
-      WHERE e.status = 'OPEN' AND lower(i.manager_email) = $1`,
+      WHERE lower(i.manager_email) = $1`,
     [String(mail.from).toLowerCase()],
   );
   if (escRows.length === 0) return false;
 
-  const ids = [mail.inReplyTo, ...String(mail.references ?? "").split(/\s+/)].filter(Boolean) as string[];
+  // A real mail client lists the whole chain in References, but some clients
+  // (and the Gmail API) list only the message they answered. So the chain is
+  // followed through messages WE stored from this thread (our own mail, and
+  // this manager's earlier replies) until it reaches the root or runs out.
+  const ids = await expandThreadIds(
+    client,
+    [mail.inReplyTo, ...String(mail.references ?? "").split(/\s+/)].filter(Boolean) as string[],
+    String(mail.from).toLowerCase(),
+  );
   const esc = escRows.find((e) => e.thread_root_message_id && ids.includes(e.thread_root_message_id));
   if (!esc) return false; // not inside an escalation thread: no authority from content alone
+  // The manager already decided this one (or it was closed some other way). A repeated or late
+  // command is not a creator message and must not open a fresh "unverified sender" escalation.
+  if (esc.status !== "OPEN") return true;
 
   const ok = verifyManagerCommandSender({
     from: mail.from,
     managerEmail: esc.manager_email,
     threadRootMessageId: undefined,
     inReplyTo: mail.inReplyTo,
-    references: mail.references,
+    references: ids.join(" "),
     escalationThreadRootMessageId: esc.thread_root_message_id,
     authenticationResults: mail.headers?.["authentication-results"],
   });

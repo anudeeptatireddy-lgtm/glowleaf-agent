@@ -56,7 +56,18 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   });
 
   const chain = buildChainFromConfig();
-  const modelResolver = chain.length > 0 ? makeModelResolver(chain, new NeonReadingCache(client), config.llmTimeoutS * 1000) : undefined;
+  const baseResolver = chain.length > 0 ? makeModelResolver(chain, new NeonReadingCache(client), config.llmTimeoutS * 1000) : undefined;
+  // A dead or revoked model key is silent by design (the rules-only reader takes over), so count how often
+  // that happened this tick. Counts only: no text, no key, no provider detail.
+  const llm = { providers: chain.length, readings: 0, fallbacks: 0 };
+  const modelResolver: typeof baseResolver = baseResolver
+    ? async (cleanText, candidates) => {
+        const reading = await baseResolver(cleanText, candidates);
+        if (reading) llm.readings += 1;
+        else llm.fallbacks += 1;
+        return reading;
+      }
+    : undefined;
 
   const pipelineConfig: PipelineTickConfig = {
     timers: {
@@ -76,6 +87,6 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   };
 
   const result = await runPipelineTick({ client, transport, clock: new SystemClock(), config: pipelineConfig, modelResolver });
-  return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", ...result };
+  return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", ...result, llm };
   }
 }

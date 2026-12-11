@@ -23,7 +23,12 @@ export class FakeNeonFull {
 
     if (t.startsWith("INSERT INTO messages") && t.includes("'outbound'")) {
       const [invite_id, message_id_header, in_reply_to, references, to, subject, received_at] = params as any[];
-      if (this.messages.some((m) => m.message_id_header === message_id_header)) return [];
+      // INSERT INTO outbox (below) leaves a bare stand-in row; production only writes this row after sending, with the real threading headers.
+      const standIn = this.messages.find((m) => m.message_id_header === message_id_header);
+      if (standIn) {
+        if (standIn.direction === "outbound") Object.assign(standIn, { in_reply_to, references });
+        return [];
+      }
       this.messages.push({ direction: "outbound", invite_id, message_id_header, in_reply_to, references, from: "agent", to, subject, received_at, processed_at: received_at, attempts: 0 });
       return [];
     }
@@ -37,8 +42,67 @@ export class FakeNeonFull {
       const [key] = params as [string];
       return this.outbox.filter((o) => o.idempotency_key === key).map((o) => ({ message_id_header: o.message_id_header }));
     }
-    if (t.startsWith("SELECT e.id, e.invite_id")) return [];
-    if (t.startsWith("UPDATE escalations SET thread_root_message_id")) return [];
+    if (t.startsWith("SELECT e.id, e.invite_id")) {
+      const [managerFrom] = params as [string];
+      return this.escalations
+        .map((e) => ({ e, inv: this.invitations.find((i) => i.invite_id === e.invite_id) }))
+        .filter(({ inv }) => inv && String(inv.manager_email).toLowerCase() === managerFrom)
+        .map(({ e, inv }) => ({ id: e.id, invite_id: e.invite_id, reason: e.reason, status: e.status, thread_root_message_id: e.thread_root_message_id ?? null, manager_email: inv!.manager_email }));
+    }
+    if (t.startsWith("UPDATE escalations SET thread_root_message_id")) {
+      const [id, root] = params as [number, string];
+      const e = this.escalations.find((x) => x.id === id);
+      if (e) e.thread_root_message_id = root;
+      return [];
+    }
+    if (t.startsWith("SELECT thread_root_message_id FROM escalations WHERE invite_id")) {
+      const [inviteId] = params as [string];
+      const rows = this.escalations.filter((e) => e.invite_id === inviteId && e.thread_root_message_id);
+      const last = rows[rows.length - 1];
+      return last ? [{ thread_root_message_id: last.thread_root_message_id }] : [];
+    }
+    if (t.startsWith('SELECT in_reply_to, "references" FROM messages WHERE message_id_header = ANY')) {
+      const [ids, managerFrom] = params as [string[], string];
+      return this.messages
+        .filter((m) => ids.includes(m.message_id_header) && (m.direction === "outbound" || String(m.from ?? "").toLowerCase() === managerFrom))
+        .map((m) => ({ in_reply_to: m.in_reply_to ?? null, references: m.references ?? null }));
+    }
+    if (t.startsWith("UPDATE escalations SET status = 'CLOSED'")) {
+      const [id, decision, decidedAt] = params as [number, string, string];
+      const e = this.escalations.find((x) => x.id === id);
+      if (e) Object.assign(e, { status: "CLOSED", decision, decided_at: decidedAt });
+      return [];
+    }
+    if (t.startsWith("UPDATE escalations SET decision = 'HANDLE'")) {
+      const [id, decidedAt] = params as [number, string];
+      const e = this.escalations.find((x) => x.id === id);
+      if (e) Object.assign(e, { decision: "HANDLE", decided_at: decidedAt });
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET phase = 'DECLINED', decline_reason = 'MANAGER_DROP'")) {
+      const [inviteId, closeAt] = params as [string, string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) Object.assign(row, { phase: "DECLINED", decline_reason: "MANAGER_DROP", escalation_open: false, close_at: closeAt });
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET escalation_open = false, pending_fee = NULL")) {
+      const [inviteId] = params as [string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) Object.assign(row, { escalation_open: false, pending_fee: null });
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET phase = 'CONFIRMED', locked_fee = pending_fee")) {
+      const [inviteId] = params as [string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) Object.assign(row, { phase: "CONFIRMED", locked_fee: row.pending_fee, pending_fee: null, escalation_open: false });
+      return [];
+    }
+    if (t.startsWith("UPDATE invitations SET escalation_open = false WHERE invite_id")) {
+      const [inviteId] = params as [string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) row.escalation_open = false;
+      return [];
+    }
     if (t.startsWith("INSERT INTO messages")) {
       const [message_id_header, in_reply_to, references, from, to, subject, received_at] = params as any[];
       if (this.messages.some((m) => m.message_id_header === message_id_header)) return [];

@@ -8,5 +8,7 @@ const COMMANDS: ManagerCommand[] = ["PROCEED", "DECLINE_EXTRA", "DROP", "HANDLE"
 
 export function parseManagerCommand(cleanText: string): ManagerCommand | null {
   const firstLine = cleanText.split("\n")[0]?.trim().toUpperCase() ?? "";
-  return COMMANDS.find((c) => firstLine === c || firstLine.startsWith(`${c} `)) ?? null;
+  // The command word, then end of line, whitespace or light punctuation ("Proceed." / "DROP, thanks"):
+  // a manager typing the right word should not be bounced to the help text over a full stop.
+  return COMMANDS.find((c) => firstLine === c || firstLine.startsWith(`${c} `) || new RegExp(`^${c}[.!,;:]`).test(firstLine)) ?? null;
 }
