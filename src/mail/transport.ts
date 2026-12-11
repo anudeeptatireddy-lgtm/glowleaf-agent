@@ -13,6 +13,8 @@ export interface InboundMail {
   attachments: { filename: string; contentType: string }[];
   /** Transport-specific token (e.g. an IMAP UID) a caller passes back to `confirmProcessed` once this message is durably stored. Undefined for transports (like SimMail) that don't need it. */
   cursorToken?: unknown;
+  /** Set when this mail was found by the safety sweep rather than the UID cursor (the folder it was found in). */
+  recoveredFrom?: string;
 }
 
 export interface OutboundMail {

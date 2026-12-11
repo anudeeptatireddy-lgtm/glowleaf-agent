@@ -19,6 +19,8 @@ export interface ImapSmtpConfig {
   appPassword: string;
   /** The Gmail folder outbound mail is filed to; varies by locale/label setup. */
   sentFolder?: string;
+  /** Where Gmail files mail it judged to be spam; replies landing there are recovered by the sweep. */
+  spamFolder?: string;
   /**
    * The authserv-id our own receiving MTA stamps on its Authentication-Results
    * header. Only the header bearing this id is ever trusted (see
@@ -30,6 +32,11 @@ export interface ImapSmtpConfig {
 }
 
 const DEFAULT_SENT_FOLDER = "[Gmail]/Sent Mail";
+const DEFAULT_SPAM_FOLDER = "[Gmail]/Spam";
+/** The safety sweep re-reads this many days of mail looking for anything the UID cursor never returned. */
+const SWEEP_DAYS = 2;
+/** At most this many recovered messages per tick, so a sweep can never flood a tick. */
+const SWEEP_MAX = 25;
 const DEFAULT_TRUSTED_AUTHSERV_ID = "mx.google.com";
 
 /**
@@ -155,27 +162,7 @@ export class ImapSmtpTransport implements Transport {
         for await (const message of imap.fetch(range, { envelope: true, source: true, uid: true })) {
           if (message.uid <= lastUid) continue; // the range can include the boundary itself
 
-          const raw = message.source!.toString("utf8");
-          const parsed = await simpleParser(message.source!);
-          const headers = Object.fromEntries(
-            [...parsed.headers.entries()].map(([k, v]) => [k.toLowerCase(), typeof v === "string" ? v : JSON.stringify(v)]),
-          );
-          const trustedAuthResults = extractTrustedAuthenticationResults(raw, this.cfg.trustedAuthservId ?? DEFAULT_TRUSTED_AUTHSERV_ID);
-          if (trustedAuthResults !== undefined) headers["authentication-results"] = trustedAuthResults;
-          else delete headers["authentication-results"]; // never pass through an untrusted/forged copy
-
-          results.push({
-            messageId: parsed.messageId ?? `<no-message-id-${message.uid}@unknown>`,
-            inReplyTo: Array.isArray(parsed.inReplyTo) ? parsed.inReplyTo[0] : parsed.inReplyTo,
-            references: Array.isArray(parsed.references) ? parsed.references.join(" ") : parsed.references,
-            from: parsed.from?.value[0]?.address ?? "",
-            to: Array.isArray(parsed.to) ? (parsed.to[0]?.value[0]?.address ?? "") : (parsed.to?.value[0]?.address ?? ""),
-            subject: parsed.subject ?? "",
-            bodyText: parsed.text ?? "",
-            headers,
-            attachments: (parsed.attachments ?? []).map((a) => ({ filename: a.filename ?? "unnamed", contentType: a.contentType })),
-            cursorToken: message.uid,
-          });
+          results.push(await this.parseSource(message.source!, message.uid, message.uid));
         }
 
         // The cursor is NOT advanced here. Advancing it now (before the
@@ -187,10 +174,105 @@ export class ImapSmtpTransport implements Transport {
       } finally {
         lock.release();
       }
+
+      // Safety sweep: the UID cursor only ever looks forward, so a message
+      // Gmail never surfaced past the cursor (filed as spam, or delivered
+      // with a UID the cursor had already passed) would be lost forever.
+      // Re-read the last couple of days and recover anything the database has
+      // never seen. Best-effort: a sweep failure must never break the poll.
+      const seen = new Set(results.map((r) => r.messageId));
+      for (const [folder, subjectFilter] of [
+        ["INBOX", undefined],
+        [this.cfg.spamFolder ?? DEFAULT_SPAM_FOLDER, "[INV-"],
+      ] as const) {
+        const budget = SWEEP_MAX - results.filter((r) => r.recoveredFrom).length;
+        if (budget <= 0) break;
+        for (const mail of await this.sweepFolder(imap, folder, seen, subjectFilter, budget)) {
+          seen.add(mail.messageId);
+          results.push(mail);
+        }
+      }
     } finally {
       await imap.logout();
     }
     return results;
+  }
+
+  private async parseSource(source: Buffer, uid: number, cursorToken: unknown, recoveredFrom?: string): Promise<InboundMail> {
+    const raw = source.toString("utf8");
+    const parsed = await simpleParser(source);
+    const headers = Object.fromEntries(
+      [...parsed.headers.entries()].map(([k, v]) => [k.toLowerCase(), typeof v === "string" ? v : JSON.stringify(v)]),
+    );
+    const trustedAuthResults = extractTrustedAuthenticationResults(raw, this.cfg.trustedAuthservId ?? DEFAULT_TRUSTED_AUTHSERV_ID);
+    if (trustedAuthResults !== undefined) headers["authentication-results"] = trustedAuthResults;
+    else delete headers["authentication-results"]; // never pass through an untrusted/forged copy
+
+    return {
+      messageId: parsed.messageId ?? `<no-message-id-${uid}@unknown>`,
+      inReplyTo: Array.isArray(parsed.inReplyTo) ? parsed.inReplyTo[0] : parsed.inReplyTo,
+      references: Array.isArray(parsed.references) ? parsed.references.join(" ") : parsed.references,
+      from: parsed.from?.value[0]?.address ?? "",
+      to: Array.isArray(parsed.to) ? (parsed.to[0]?.value[0]?.address ?? "") : (parsed.to?.value[0]?.address ?? ""),
+      subject: parsed.subject ?? "",
+      bodyText: parsed.text ?? "",
+      headers,
+      attachments: (parsed.attachments ?? []).map((a) => ({ filename: a.filename ?? "unnamed", contentType: a.contentType })),
+      cursorToken,
+      ...(recoveredFrom ? { recoveredFrom } : {}),
+    };
+  }
+
+  /**
+   * Re-reads the last SWEEP_DAYS of one folder and returns the messages whose
+   * Message-ID is in neither `alreadyFetched` (this poll) nor the messages
+   * table. Recovered mail carries no cursorToken, so it never moves the UID
+   * cursor. Any error is swallowed: this is a safety net, not the main path.
+   */
+  private async sweepFolder(
+    imap: ImapFlow,
+    folder: string,
+    alreadyFetched: Set<string>,
+    subjectFilter: string | undefined,
+    budget: number,
+  ): Promise<InboundMail[]> {
+    const out: InboundMail[] = [];
+    let lock: Awaited<ReturnType<ImapFlow["getMailboxLock"]>>;
+    try {
+      lock = await imap.getMailboxLock(folder);
+    } catch {
+      return out; // folder missing under this locale/label setup
+    }
+    try {
+      const query: Record<string, unknown> = { since: new Date(Date.now() - SWEEP_DAYS * 86_400_000) };
+      if (subjectFilter) query.subject = subjectFilter;
+      const uids = await imap.search(query, { uid: true });
+      if (!Array.isArray(uids) || uids.length === 0) return out;
+
+      const candidates: { uid: number; messageId: string }[] = [];
+      for await (const m of imap.fetch(uids, { envelope: true, uid: true }, { uid: true })) {
+        const id = m.envelope?.messageId;
+        if (id && !alreadyFetched.has(id)) candidates.push({ uid: m.uid, messageId: id });
+      }
+      if (candidates.length === 0) return out;
+
+      const known = new Set(
+        (await this.client(`SELECT message_id_header FROM messages WHERE message_id_header = ANY($1::text[])`, [candidates.map((c) => c.messageId)])).map(
+          (r) => r.message_id_header as string,
+        ),
+      );
+      const unseen = candidates.filter((c) => !known.has(c.messageId)).slice(0, budget);
+      if (unseen.length === 0) return out;
+
+      for await (const m of imap.fetch(unseen.map((u) => u.uid), { source: true, uid: true }, { uid: true })) {
+        out.push(await this.parseSource(m.source!, m.uid, undefined, folder));
+      }
+    } catch {
+      // best-effort
+    } finally {
+      lock.release();
+    }
+    return out;
   }
 
   async confirmProcessed(token: unknown): Promise<void> {
