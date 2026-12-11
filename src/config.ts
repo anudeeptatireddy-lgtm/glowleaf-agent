@@ -41,7 +41,8 @@ export const config = {
   operatorEmail: str("OPERATOR_EMAIL"),
 
   sendMode: str("SEND_MODE", "dry") as "live" | "sandbox" | "dry",
-  sandboxAllowlist: list("SANDBOX_ALLOWLIST"),
+  // SANDBOX_ALLOWLIST_EXTRA is appended, so an address can be added without re-entering the (hidden) base list.
+  sandboxAllowlist: [...list("SANDBOX_ALLOWLIST"), ...list("SANDBOX_ALLOWLIST_EXTRA")],
 
   remindMin: num("REMIND_MIN", 60),
   closeMin: num("CLOSE_MIN", 105),
