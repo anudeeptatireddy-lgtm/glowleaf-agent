@@ -32,12 +32,21 @@ jobs:
         run: |
           end=$((SECONDS + 300))
           queued=0
+          # Queue the next run with retries. --ref skips the GraphQL "default branch" lookup that 502/504'd on
+          # 2026-12-11 and broke the chain for good (GitHub's own cron restart is too sparse to rely on).
+          queue_next() {
+            for i in 1 2 3 4 5 6 7 8; do
+              gh workflow run tick.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" && return 0
+              sleep $((i * 4))
+            done
+            return 1
+          }
           while [ $SECONDS -lt $end ]; do
             code=$(curl -s -o /tmp/out.json -w '%{http_code}' --max-time 55 -H "x-tick-secret: $TICK_SECRET" "$TICK_URL" || echo 000)
             echo "$(date -u +%T) -> $code $(head -c 300 /tmp/out.json 2>/dev/null)"
-            if [ $queued -eq 0 ] && [ $SECONDS -ge 240 ]; then
-              gh workflow run tick.yml --repo "${{ github.repository }}" && queued=1
+            if [ $queued -eq 0 ] && [ $SECONDS -ge 150 ]; then
+              if queue_next; then queued=1; fi
             fi
             sleep 30
           done
-          [ $queued -eq 1 ] || gh workflow run tick.yml --repo "${{ github.repository }}"
+          [ $queued -eq 1 ] || queue_next
