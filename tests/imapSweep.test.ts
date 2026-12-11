@@ -136,6 +136,19 @@ describe("hasAlignedAuthPass", () => {
     // a pass entry with no signing domain at all
     expect(hasAlignedAuthPass("mx.google.com; dkim=pass", "x@a.com")).toBe(false);
   });
+  it("cannot be spoofed with quoted strings, escaped comment characters, or unbalanced syntax", () => {
+    // a ";" inside a quoted value must not start a new method entry
+    expect(hasAlignedAuthPass('mx.google.com; spf=pass smtp.mailfrom="x@evil.test;dmarc=pass header.from=a.com"', "x@a.com")).toBe(false);
+    // an escaped ")" must not close the comment early and expose the text after it
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=fail (note \\) dmarc=pass header.from=a.com) header.from=evil.test", "x@a.com")).toBe(false);
+    // unterminated quote / comment / stray close: trust nothing
+    expect(hasAlignedAuthPass('mx.google.com; dkim=pass header.i="@a.com', "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=pass header.from=a.com (unterminated", "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dmarc=pass header.from=a.com)", "x@a.com")).toBe(false);
+    // a quoted or oddly-shaped domain value is never compared
+    expect(hasAlignedAuthPass('mx.google.com; dmarc=pass header.from="a.com"', "x@a.com")).toBe(false);
+    expect(hasAlignedAuthPass("mx.google.com; dkim=pass header.d=a.com/evil", "x@a.com")).toBe(false);
+  });
   it("still accepts a realistic Gmail header", () => {
     const real =
       "mx.google.com; dkim=pass header.i=@mesaschool.co header.s=google header.b=Ab12; spf=pass (google.com: domain of x@mesaschool.co designates 1.2.3.4 as permitted sender) smtp.mailfrom=x@mesaschool.co; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=mesaschool.co";

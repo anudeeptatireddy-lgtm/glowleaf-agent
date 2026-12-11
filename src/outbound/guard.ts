@@ -27,6 +27,15 @@ export interface OutboundCandidate {
 }
 
 export interface InvitationSnapshot {
+  /**
+   * Text a human typed into the roster (creator name, campaign, deliverables)
+   * that the templates drop into the message. The content checks (G4 amounts,
+   * G5 banned words, G6 placeholders, G14 other-invitation data) scan only what
+   * the templates control: a creator called "Max", a campaign called "Budget
+   * Bites" or "₹999 Store", or one called "Launch 2" next to another called
+   * "Launch" must not get every offer to them blocked forever.
+   */
+  rosterText?: string[];
   inviteId: string;
   creatorEmail: string;
   managerEmail: string;
@@ -82,6 +91,15 @@ function extractRupeeAmounts(text: string): number[] {
 function allowedBySandbox(to: string, allowlist: string[]): boolean {
   const lower = to.toLowerCase();
   return allowlist.some((entry) => entry.toLowerCase() === lower || entry.toLowerCase() === realDomainOf(lower));
+}
+
+/** The text with every roster-supplied string removed, so content checks see only template-controlled words. */
+function withoutRosterText(text: string, rosterText: string[] | undefined): string {
+  let out = text;
+  for (const piece of [...(rosterText ?? [])].filter((p) => p && p.trim().length >= 2).sort((a, b) => b.length - a.length)) {
+    out = out.split(piece).join(" ");
+  }
+  return out;
 }
 
 export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): GuardResult {
@@ -177,7 +195,7 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
     if (inv.creatorVerifiedFigure !== null) allowed.add(inv.creatorVerifiedFigure);
     if (maxFeeAllowedIn(candidate.kind)) allowed.add(inv.maxFee);
 
-    for (const amount of extractRupeeAmounts(candidate.body)) {
+    for (const amount of extractRupeeAmounts(withoutRosterText(candidate.body, inv.rosterText))) {
       if (!allowed.has(amount)) {
         return { ok: false, code: "G4", reason: `₹${amount} is not in the allowed set for this template` };
       }
@@ -196,8 +214,9 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
 
   // G5 — banned words, creator mail only.
   if (candidate.recipientType === "creator") {
+    const ownWords = withoutRosterText(candidate.body, ctx.invitation?.rosterText);
     for (const word of BANNED_WORDS) {
-      if (wordBoundaryRe(word).test(candidate.body)) {
+      if (wordBoundaryRe(word).test(ownWords)) {
         return { ok: false, code: "G5", reason: `contains the banned word "${word}"` };
       }
     }
@@ -205,7 +224,17 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
 
   // G6 — no unresolved placeholder or null token.
   const placeholderRe = /\{\{|\}\}|\bNone\b|\bnull\b|\bNaN\b|\bundefined\b|#N\/A|<|>/;
-  if (placeholderRe.test(candidate.subject) || placeholderRe.test(candidate.body)) {
+  // A manager brief quotes the creator's own words verbatim ("Their words: ..."):
+  // that line is the creator's text, not ours, so it can hold "<3", "undefined"
+  // or "{{" without that being a template bug.
+  const bodyForG6 =
+    candidate.kind === "M2" || candidate.kind === "escalation"
+      ? candidate.body.split("\n").filter((l) => !l.startsWith("Their words:")).join("\n")
+      : candidate.body;
+  if (
+    placeholderRe.test(withoutRosterText(candidate.subject, ctx.invitation?.rosterText)) ||
+    placeholderRe.test(withoutRosterText(bodyForG6, ctx.invitation?.rosterText))
+  ) {
     return { ok: false, code: "G6", reason: "contains an unresolved placeholder or null token" };
   }
 
@@ -249,8 +278,9 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
 
   // G14 — no data from another invitation, except T06c naming this creator's own campaigns.
   if (candidate.recipientType === "creator" && candidate.kind !== "T06c" && ctx.otherInvitationIdentifiers?.length) {
+    const ownBodyLower = withoutRosterText(candidate.body, ctx.invitation?.rosterText).toLowerCase();
     for (const identifier of ctx.otherInvitationIdentifiers) {
-      if (identifier && candidate.body.toLowerCase().includes(identifier.toLowerCase())) {
+      if (identifier && ownBodyLower.includes(identifier.toLowerCase())) {
         return { ok: false, code: "G14", reason: `contains data from another invitation ("${identifier}")` };
       }
     }

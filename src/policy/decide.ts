@@ -134,6 +134,16 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
     return [{ type: "OPEN_ESCALATION", reason: "INFO_REQUEST", urgent: false }];
   }
 
+  // After confirmation the fee is locked. A later "can we make it 11000?" must
+  // not quietly re-lock a higher fee (and re-send a confirmation): that lets a
+  // creator ratchet the price up one reply at a time. A human decides; a plain
+  // "thanks / yes" is recorded and never answered (no reply loop).
+  if (inv.phase === "CONFIRMED" && (reading.feeStance === "PROPOSES_FEE" || reading.feeStance === "AGREES_TO_OFFER")) {
+    const sameAsLocked = reading.resolvedAmount === null || reading.resolvedAmount === inv.lockedFee;
+    if (reading.feeStance === "AGREES_TO_OFFER" || sameAsLocked) return [{ type: "RECORD_ONLY" }];
+    return [{ type: "OPEN_ESCALATION", reason: "FEE_CHANGE_AFTER_CONFIRM", urgent: false }];
+  }
+
   // R9 — agrees to the offer on the table. By the time reconciliation (8.5)
   // has set this stance, the AND-rule is already satisfied one of two ways
   // (C6): acceptance words alone, or a stated number equal to the offer —

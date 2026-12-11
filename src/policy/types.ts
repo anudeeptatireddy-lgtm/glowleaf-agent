@@ -10,6 +10,7 @@ export type EscalationReason =
   | `EXTRA_TERM:${string}`
   | "TAX_TERM"
   | "SCOPE_CHANGE"
+  | "FEE_CHANGE_AFTER_CONFIRM"
   | "INFO_REQUEST"
   | "THIRD_PARTY"
   | "PAYMENT_ROUTE"

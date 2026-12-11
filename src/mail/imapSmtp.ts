@@ -57,30 +57,75 @@ export function normalizeCursorRow(row: { uidvalidity: unknown; last_uid: unknow
 }
 
 /**
- * Splits an Authentication-Results value (RFC 8601) into its method results.
- * Parenthesised comments are removed first (they can hold arbitrary text such
- * as "(dmarc=pass)" or an ARC note), then the value is split on ";" — the
- * first piece is the authserv-id — and every remaining piece is read as
- * `method=result prop.name=value ...`, with its properties kept inside its own
- * entry so one method's properties can never be attributed to another.
+ * Tokenises an Authentication-Results value (RFC 8601) into method entries.
+ * One pass with explicit state, so nothing sender-influenced can change how
+ * the header is split: ";" and whitespace only separate things OUTSIDE quoted
+ * strings and comments; comments nest and honour backslash escapes; a quoted
+ * string is a single opaque token. Returns null for anything malformed
+ * (unterminated quote or comment, stray ")") — callers must then trust nothing.
+ * The first entry (the authserv-id) is dropped.
  */
-export function parseAuthResults(value: string): { method: string; result: string; props: Record<string, string> }[] {
-  let stripped = "";
+function tokenizeAuthResults(value: string): string[][] | null {
+  const entries: string[][] = [[]];
+  let cur = "";
+  let inQuote = false;
   let depth = 0;
-  for (const ch of value) {
-    if (ch === "(") depth++;
-    else if (ch === ")") depth = Math.max(0, depth - 1);
-    else if (depth === 0) stripped += ch;
+  const flush = () => {
+    if (cur) entries[entries.length - 1].push(cur);
+    cur = "";
+  };
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (inQuote) {
+      if (ch === "\\") {
+        cur += ch + (value[i + 1] ?? "");
+        i++;
+        continue;
+      }
+      if (ch === '"') inQuote = false;
+      cur += ch;
+      continue;
+    }
+    if (depth > 0) {
+      if (ch === "\\") i++; // an escaped character inside a comment never opens or closes it
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = true;
+      cur += ch;
+    } else if (ch === "(") {
+      flush(); // a comment separates tokens
+      depth = 1;
+    } else if (ch === ")") {
+      return null;
+    } else if (ch === ";") {
+      flush();
+      entries.push([]);
+    } else if (/\s/.test(ch)) {
+      flush();
+    } else {
+      cur += ch;
+    }
   }
+  if (inQuote || depth > 0) return null;
+  flush();
+  return entries.slice(1);
+}
+
+/** A property value we are willing to compare: a plain domain, optionally with a local part (header.i). */
+const PLAIN_DOMAIN_RE = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i;
+
+export function parseAuthResults(value: string): { method: string; result: string; props: Record<string, string> }[] {
   const entries: { method: string; result: string; props: Record<string, string> }[] = [];
-  for (const piece of stripped.split(";").slice(1)) {
-    const tokens = piece.trim().split(/\s+/).filter(Boolean);
+  for (const tokens of tokenizeAuthResults(value) ?? []) {
     const head = /^([a-z0-9-]+)=([a-z]+)$/i.exec(tokens[0] ?? "");
     if (!head) continue;
     const props: Record<string, string> = {};
     for (const t of tokens.slice(1)) {
       const kv = /^([a-z0-9-]+\.[a-z0-9-]+)=(.+)$/i.exec(t);
-      if (kv) props[kv[1].toLowerCase()] = kv[2].replace(/^"|"$/g, "");
+      if (kv) props[kv[1].toLowerCase()] = kv[2];
     }
     entries.push({ method: head[1].toLowerCase(), result: head[2].toLowerCase(), props });
   }
@@ -103,12 +148,13 @@ export function hasAlignedAuthPass(authResults: string | undefined, fromAddress:
   for (const entry of parseAuthResults(authResults)) {
     if (entry.result !== "pass") continue;
     if (entry.method === "dmarc") {
-      if (entry.props["header.from"]?.toLowerCase() === fromDomain) return true;
+      const hf = entry.props["header.from"];
+      if (hf && PLAIN_DOMAIN_RE.test(hf) && hf.toLowerCase() === fromDomain) return true;
     } else if (entry.method === "dkim") {
       const signing = entry.props["header.d"] ?? entry.props["header.i"];
       if (!signing) continue;
       const signer = signing.toLowerCase().replace(/^.*@/, "");
-      if (signer && (fromDomain === signer || fromDomain.endsWith("." + signer))) return true;
+      if (PLAIN_DOMAIN_RE.test(signer) && (fromDomain === signer || fromDomain.endsWith("." + signer))) return true;
     }
   }
   return false;

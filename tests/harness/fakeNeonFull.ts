@@ -182,7 +182,7 @@ export class FakeNeonFull {
       if (run && !run.first_send_at) run.first_send_at = nowIso;
       return [];
     }
-    if (t.includes("FROM invitations i JOIN runs r")) {
+    if (t.includes("FROM invitations i JOIN runs r") && !t.startsWith("SELECT DISTINCT i.run_id")) {
       const out: Record<string, any>[] = [];
       for (const inv of this.invitations) {
         if (!["OFFERED", "CLARIFYING", "COUNTERED"].includes(inv.phase) || inv.escalation_open) continue;

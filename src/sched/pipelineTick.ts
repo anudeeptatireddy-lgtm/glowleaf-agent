@@ -73,6 +73,7 @@ function topicLabelFromReason(reason: string | null | undefined): string {
 
 function reasonInWords(reason: string): string {
   if (reason === "AGENT_ERROR") return "The agent hit an error reading this reply, so it did not respond.";
+  if (reason === "FEE_CHANGE_AFTER_CONFIRM") return "The creator asked to change the fee after it was confirmed. Nothing was changed or sent.";
   if (reason === "TAX_TERM") return "The creator raised a tax term (GST/TDS/net), which the brief does not cover.";
   if (reason === "INFO_REQUEST") return "The creator asked a question the agent is not allowed to answer.";
   if (reason.startsWith("EXTRA_TERM")) return `The creator raised an extra term (${topicLabelFromReason(reason)}) that needs your call.`;
@@ -795,6 +796,7 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
         remindersSent: r.reminders_sent,
         holdsSent: r.holds_sent,
         outboundCount: r.outbound_count,
+        rosterText: [r.creator_name, r.campaign, r.deliverables].filter((x): x is string => typeof x === "string"),
       };
 
       const runRows = await client(`SELECT status FROM runs WHERE run_id = $1`, [r.run_id]);

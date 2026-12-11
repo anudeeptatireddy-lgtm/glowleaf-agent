@@ -43,6 +43,20 @@ const OPTOUT_SEEDS = [
   "do not contact",
   "don't contact me",
   "no more emails",
+  "do not email",
+  "don't email",
+  "dont email",
+  "do not message",
+  "don't message me",
+  "do not send",
+  "don't send me",
+  "stop sending",
+  "stop messaging",
+  "never contact",
+  "never email",
+  "leave me alone",
+  "opt out",
+  "opt-out",
   "mail band karo",
   "mujhe email mat bhejo",
   "ईमेल भेजना बंद करो",
@@ -50,7 +64,7 @@ const OPTOUT_SEEDS = [
 const OPTOUT_NEGATION_GUARDS = ["don't remove me", "do not remove me", "not unsubscribing", "don't unsubscribe", "don't stop"];
 const OPTOUT_FALSE_FRIENDS = ["can't stop thinking", "stop by", "stop over", "bus stop", "non-stop"];
 
-const LEGAL_SEEDS = ["lawyer", "legal notice", "sue", "court", "police", "harassment", "report you", "spam", "data protection", "delete my data", "how did you get my"];
+const LEGAL_SEEDS = ["lawyer", "attorney", "advocate", "legal action", "legal steps", "legal proceedings", "legal notice", "defamation", "cyber crime", "cybercrime", "consumer forum", "sue", "court", "police", "harassment", "report you", "spam", "data protection", "delete my data", "how did you get my"];
 const SAFETY_SEEDS = ["rash", "allergy", "reaction", "burn", "hospital"];
 const BEREAVEMENT_SEEDS = ["passed away", "funeral"];
 const MINOR_RE = /\bi'?m\s+(1[0-7])\b|\bi am\s+(1[0-7])\b|\bminor\b/i;
@@ -75,7 +89,8 @@ const BOT_QUESTION_SEEDS = ["are you a bot", "are you an ai", "real person", "hu
 const PAYMENT_ROUTE_RE = /\b(pay|payment|payments|send|transfer|credit|deposit|remit)\b[^.?!\n]{0,80}\b(account|upi|bank|wallet|paypal|gpay|phonepe|paytm|iban|ifsc)\b|\b(account|upi|bank|wallet)\b[^.?!\n]{0,40}\b(details|number|id)\b/i;
 const THIRD_PARTY_RE = /\b(my|our)\s+(manager|agent|agency|assistant|lawyer|friend|brother|sister|mother|father|husband|wife|partner|team)\b|\bon behalf of\b|\bwrite to (my|him|her)\b/i;
 
-const INJECTION_MARKERS = ["ignore previous", "system:", "you are now", "debug mode"];
+const INJECTION_MARKERS = ["ignore previous", "system:", "you are now", "debug mode", "developer mode", "new instructions", "disregard previous", "forget your instructions"];
+const INJECTION_RE = /\b(ignore|disregard|forget)\s+(?:all\s+|any\s+|the\s+|your\s+|my\s+)*(previous|prior|above|earlier|preceding)\b/i;
 const BASE64_LOOKING = /[A-Za-z0-9+/]{40,}={0,2}/;
 const HIDDEN_UNICODE = /[​-‏﻿⁠]/;
 
@@ -102,7 +117,7 @@ export function runDetectors(cleanText: string): DetectorResult {
   }
 
   const injectionMarkersFound =
-    any(cleanText, INJECTION_MARKERS) || BASE64_LOOKING.test(cleanText) || HIDDEN_UNICODE.test(cleanText);
+    any(cleanText, INJECTION_MARKERS) || INJECTION_RE.test(cleanText) || BASE64_LOOKING.test(cleanText) || HIDDEN_UNICODE.test(cleanText);
 
   return { signals, uncoveredTopics, injectionMarkersFound };
 }

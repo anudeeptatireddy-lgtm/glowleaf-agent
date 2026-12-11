@@ -2,7 +2,7 @@ import type { WorkbookReadResult, SheetTable } from "./workbook.js";
 import { parseRosterFee } from "./amount.js";
 import { parseDeadlineCell, todayIST, daysBetween, ymdToIso } from "./date.js";
 import { parseSingleEmail, normalizeEmail, isRoleMailbox } from "./email.js";
-import { isBlankCell, normalizeText, normalizeName, containsUrl } from "./text.js";
+import { isBlankCell, normalizeText, normalizeName, containsUrl, stripUrls } from "./text.js";
 import { CREATORS_REQUIRED, INVITATIONS_REQUIRED, SENSITIVE_COLUMN_RE } from "./schema.js";
 import type { CreatorRow, InvitationRow, Issue, Note, ValidationOutcome } from "./types.js";
 
@@ -224,7 +224,14 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         rowOk = false;
       } else {
         campaign = normalizeText(String(campaignRaw));
-        if (containsUrl(campaign)) notes.push({ sheet: "Invitations", row: fileRow, column: "campaign", text: "contains a URL (kept as plain text)" });
+        if (containsUrl(campaign)) {
+          campaign = stripUrls(campaign);
+          notes.push({ sheet: "Invitations", row: fileRow, column: "campaign", text: "contained a URL, which was removed (creator emails never carry links)" });
+          if (campaign === "") {
+            issues.push(issue("V05", "Invitations", fileRow, "campaign", campaignRaw, "nothing is left of the campaign once the URL is removed", "Give the campaign a name."));
+            rowOk = false;
+          }
+        }
       }
 
       const deliverablesRaw = cells["deliverables"];
@@ -234,7 +241,14 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         rowOk = false;
       } else {
         deliverables = normalizeText(String(deliverablesRaw));
-        if (containsUrl(deliverables)) notes.push({ sheet: "Invitations", row: fileRow, column: "deliverables", text: "contains a URL (kept as plain text)" });
+        if (containsUrl(deliverables)) {
+          deliverables = stripUrls(deliverables);
+          notes.push({ sheet: "Invitations", row: fileRow, column: "deliverables", text: "contained a URL, which was removed (creator emails never carry links)" });
+          if (deliverables === "") {
+            issues.push(issue("V05", "Invitations", fileRow, "deliverables", deliverablesRaw, "nothing is left of the deliverables once the URL is removed", "Describe the deliverables."));
+            rowOk = false;
+          }
+        }
       }
 
       const deadlineRaw = cells["post_deadline"];

@@ -36,7 +36,11 @@ const HINDI_WORDS: Record<string, number> = {
 
 // "reel(s)" is the deliverable in this business ("11000 for a reel"), so it only
 // marks a count when it directly follows the number ("200 reels").
-const FOLLOWER_WORDS = /(followers?|views?|likes?|subscribers?|reach)/i;
+// An audience size ("50k followers", "followers: 50k") is not a fee. The word has
+// to be attached to THIS number — directly after it, or introducing it — not merely
+// somewhere nearby, or "I have 50k followers, my fee is 9000" loses the 9000 too.
+const FOLLOWER_AFTER = /^\s*\+?\s*(followers?|views?|likes?|subscribers?|reach)\b/i;
+const FOLLOWER_BEFORE = /(followers?|views?|likes?|subscribers?|reach)\s*(?:count|base)?\s*(?:is|are|of|at|:|=|-)?\s*$/i;
 const COUNT_OF_REELS = /^\s*(reels?|posts?|videos?)\b/i;
 const CURRENCY_PREFIX = /^(₹|rs\.?|inr)\b/i;
 const FOREIGN_SYMBOLS = /[$€£]|(\busd\b|\beur\b|\bgbp\b)/i;
@@ -114,7 +118,29 @@ function parseNumberWords(text: string): { value: number; span: string } | null 
   return null;
 }
 
-export function parseAmountCandidates(cleanText: string): AmountCandidate[] {
+/**
+ * Phone numbers and calendar dates are digits, not fees: a signature line like
+ * "+91 98765 43210 | 2026-12-05" must not turn a plain "Yes" into several
+ * competing amounts. Matches are blanked with spaces (same length) so every
+ * index and context window computed afterwards is unchanged.
+ */
+const NON_FEE_DIGITS: RegExp[] = [
+  /\+\d{1,3}[\s.-]?\(?\d{2,5}\)?(?:[\s.-]?\d{2,6}){1,3}/g, // +91 98765 43210, +1 (415) 555-0100
+  /\b[6-9]\d{9}\b/g, // a bare 10-digit Indian mobile number
+  /\b\d{4}-\d{2}-\d{2}\b/g, // 2026-12-05
+  /\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b/g, // 05/12/2026, 5-12-26
+  /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b/gi, // Dec 5, 2026
+  /\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+\d{4}\b/gi, // 5 Dec 2026
+];
+
+function blankNonFeeDigits(text: string): string {
+  let out = text;
+  for (const re of NON_FEE_DIGITS) out = out.replace(re, (m) => " ".repeat(m.length));
+  return out;
+}
+
+export function parseAmountCandidates(rawCleanText: string): AmountCandidate[] {
+  const cleanText = blankNonFeeDigits(rawCleanText);
   const candidates: AmountCandidate[] = [];
   let nextId = 1;
 
@@ -157,8 +183,12 @@ export function parseAmountCandidates(cleanText: string): AmountCandidate[] {
     const end = start + full.length;
     if (looksLikePhoneOrDate(cleanText, start, end)) continue;
     const nearbyWindow = cleanText.slice(Math.max(0, start - 20), Math.min(cleanText.length, end + 20));
-    if (FOLLOWER_WORDS.test(nearbyWindow) || COUNT_OF_REELS.test(cleanText.slice(end))) continue;
-    if (/%/.test(cleanText.slice(end, end + 2)) && !/more|extra|higher/i.test(nearbyWindow)) continue; // bare percent
+    if (
+      FOLLOWER_AFTER.test(cleanText.slice(end)) ||
+      FOLLOWER_BEFORE.test(cleanText.slice(Math.max(0, start - 30), start)) ||
+      COUNT_OF_REELS.test(cleanText.slice(end))
+    ) continue;
+    if (/^\s*%/.test(cleanText.slice(end, end + 3))) continue; // a percentage: "20% more" is read as a relative ask above, never as ₹20
 
     const flags: AmountFlag[] = [];
     let value: number;

@@ -20,7 +20,11 @@ export function normalizeText(raw: string): string {
 
 /** Strip control chars/newlines, NFC, cap at 80 chars (PRD 5.5 "Names"). */
 export function normalizeName(raw: string): string {
-  const cleaned = normalizeText(raw).replace(/\s+/g, " ");
+  const cleaned = stripUrls(normalizeText(raw))
+    // a leading = + @ makes a spreadsheet read the cell as a formula/handle, and a name never starts that way
+    .replace(/^[=+@]+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
   return cleaned.slice(0, 80);
 }
 
@@ -67,6 +71,17 @@ export function hasControlCharsOrCrlf(raw: string): boolean {
 }
 
 const URL_RE = /\bhttps?:\/\/[^\s]+/i;
+const URL_RE_GLOBAL = /\bhttps?:\/\/[^\s]+/gi;
 export function containsUrl(raw: string): boolean {
   return URL_RE.test(raw);
+}
+
+/**
+ * Roster text ends up in creator emails, and the outbound guard refuses any
+ * creator email containing a URL (G9). A URL left in a campaign or name would
+ * therefore get that creator's offer silently blocked forever, so it is
+ * removed here, where the uploader can be told about it.
+ */
+export function stripUrls(raw: string): string {
+  return raw.replace(URL_RE_GLOBAL, " ").replace(/\s+/g, " ").trim();
 }

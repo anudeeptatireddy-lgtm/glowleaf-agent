@@ -21,6 +21,21 @@ export interface EscalationBodyParams {
   topicLabel: string;
 }
 
+/**
+ * The creator's words go into the manager brief verbatim, but as ONE line: a
+ * newline in a creator's reply must not be able to forge extra lines in the
+ * brief (such as a fake command menu), and control or bidi-override characters
+ * have no business in an email the manager reads.
+ */
+export function quoteCreatorWords(raw: string): string {
+  return raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1F\x7F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
 export function renderEscalationBody(p: EscalationBodyParams): string {
   const lines: string[] = [];
   if (p.urgent) {
@@ -32,7 +47,7 @@ export function renderEscalationBody(p: EscalationBodyParams): string {
   lines.push(`On the table: ₹${p.position} (sent ${p.positionSentAt})`);
   lines.push("");
   lines.push(`Why you are being asked: ${p.reasonInWords}`);
-  lines.push(`Their words: "${p.creatorWords.slice(0, 300)}"`);
+  lines.push(`Their words: "${quoteCreatorWords(p.creatorWords)}"`);
   lines.push(`Already told the creator: ${p.alreadyTold}`);
   lines.push("");
   lines.push("Reply in this thread with one command on the first line:");
