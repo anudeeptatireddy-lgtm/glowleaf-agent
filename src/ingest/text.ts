@@ -18,6 +18,11 @@ export function normalizeText(raw: string): string {
   return raw.normalize("NFC").replace(ZERO_WIDTH, "").replace(CONTROL_CHARS, "").trim();
 }
 
+/** normalizeText, then any run of whitespace (including line breaks inside a cell) becomes one space. */
+export function normalizeLine(raw: string): string {
+  return normalizeText(raw).replace(/\s+/g, " ");
+}
+
 /** Strip control chars/newlines, NFC, cap at 80 chars (PRD 5.5 "Names"). */
 export function normalizeName(raw: string): string {
   const cleaned = stripUrls(normalizeText(raw))

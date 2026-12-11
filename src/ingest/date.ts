@@ -37,11 +37,11 @@ export function excelSerialToYmd(serial: number): YMD {
 }
 
 function parseNumericDate(s: string): DateParseResult {
-  const m = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/.exec(s);
+  const m = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})$/.exec(s);
   if (!m) return { ok: false, reason: "unparseable" };
   const a = Number(m[1]);
   const b = Number(m[2]);
-  const year = Number(m[3]);
+  const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
 
   const dmyValid = isValidYmd(year, b, a); // day=a, month=b
   const mdyValid = isValidYmd(year, a, b); // month=a, day=b
@@ -55,19 +55,20 @@ function parseNumericDate(s: string): DateParseResult {
 }
 
 function parseNamedMonthDate(s: string): DateParseResult {
-  let m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-zA-Z]+)\.?,?\s+(\d{4})$/.exec(s);
+  const fullYear = (y: string) => (y.length === 2 ? 2000 + Number(y) : Number(y));
+  let m = /^(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?[\s\-/.]+([a-zA-Z]+)\.?,?[\s\-/.']*(\d{4}|\d{2})$/.exec(s);
   if (m) {
     const day = Number(m[1]);
     const month = MONTHS[m[2].toLowerCase()];
-    const year = Number(m[3]);
+    const year = fullYear(m[3]);
     if (month && isValidYmd(year, month, day)) return { ok: true, ymd: { year, month, day } };
     return { ok: false, reason: "unparseable" };
   }
-  m = /^([a-zA-Z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
+  m = /^([a-zA-Z]+)\.?[\s\-/.]+(\d{1,2})(?:st|nd|rd|th)?[\s,\-/.']+(\d{4}|\d{2})$/.exec(s);
   if (m) {
     const month = MONTHS[m[1].toLowerCase()];
     const day = Number(m[2]);
-    const year = Number(m[3]);
+    const year = fullYear(m[3]);
     if (month && isValidYmd(year, month, day)) return { ok: true, ymd: { year, month, day } };
     return { ok: false, reason: "unparseable" };
   }
@@ -86,10 +87,11 @@ export function parseDeadlineCell(raw: unknown): DateParseResult {
   }
   if (typeof raw !== "string") return { ok: false, reason: "unparseable" };
 
-  const s = normalizeText(raw);
+  // Cleaning: a time of day after the date ("2026-12-15 00:00:00", "...T00:00:00Z") is noise; the date is what counts.
+  const s = normalizeText(raw).replace(/^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})[T\s]\d.*$/i, "$1");
   if (s === "") return { ok: false, reason: "blank" };
 
-  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s);
   if (iso) {
     const year = Number(iso[1]);
     const month = Number(iso[2]);

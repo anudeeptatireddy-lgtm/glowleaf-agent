@@ -2,7 +2,7 @@ import type { WorkbookReadResult, SheetTable } from "./workbook.js";
 import { parseRosterFee } from "./amount.js";
 import { parseDeadlineCell, todayIST, daysBetween, ymdToIso } from "./date.js";
 import { parseSingleEmail, normalizeEmail, isRoleMailbox } from "./email.js";
-import { isBlankCell, normalizeText, normalizeName, containsUrl, stripUrls } from "./text.js";
+import { isBlankCell, normalizeText, normalizeLine, normalizeName, containsUrl, stripUrls } from "./text.js";
 import { CREATORS_REQUIRED, INVITATIONS_REQUIRED, SENSITIVE_COLUMN_RE } from "./schema.js";
 import type { CreatorRow, InvitationRow, Issue, Note, ValidationOutcome } from "./types.js";
 
@@ -27,6 +27,11 @@ function issue(code: string, sheet: string, row: number | null, column: string |
     problem,
     fix,
   };
+}
+
+/** Two rows with identical content are one row typed twice: the second is dropped (with a note) rather than reported as a clash. */
+function rowSignature(cells: Record<string, unknown>): string {
+  return JSON.stringify(Object.entries(cells).map(([k, v]) => [k, v === null || v === undefined ? "" : String(v).trim().toLowerCase().replace(/\s+/g, " ")]));
 }
 
 export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContext): ValidationOutcome {
@@ -78,16 +83,24 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
   const creatorIssueRows = new Set<number>();
 
   if (creators && creatorsHeadersOk) {
+    const seenCreatorRows = new Set<string>();
     for (const row of creators.rows) {
       const { fileRow, cells } = row;
       let rowOk = true;
+
+      const sig = rowSignature(cells);
+      if (seenCreatorRows.has(sig)) {
+        notes.push({ sheet: "Creators", row: fileRow, column: null, text: "exact duplicate of an earlier row, ignored" });
+        continue;
+      }
+      seenCreatorRows.add(sig);
 
       const creatorIdRaw = cells["creator_id"];
       if (isBlankCell(creatorIdRaw)) {
         issues.push(issue("V05", "Creators", fileRow, "creator_id", creatorIdRaw, "required field is blank", "Fill in a creator_id."));
         rowOk = false;
       }
-      const creatorId = isBlankCell(creatorIdRaw) ? "" : normalizeText(String(creatorIdRaw));
+      const creatorId = isBlankCell(creatorIdRaw) ? "" : normalizeLine(String(creatorIdRaw));
       const creatorKey = creatorId.toLowerCase();
       if (creatorId && parsedCreators.has(creatorKey)) {
         issues.push(issue("V06", "Creators", fileRow, "creator_id", creatorId, "duplicate creator_id", "Make each creator_id unique."));
@@ -131,7 +144,7 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
       if (name === "") notes.push({ sheet: "Creators", row: fileRow, column: "name", text: "blank name" });
 
       const nicheRaw = cells["niche"];
-      const niche = isBlankCell(nicheRaw) ? "" : normalizeText(String(nicheRaw));
+      const niche = isBlankCell(nicheRaw) ? "" : normalizeLine(String(nicheRaw));
 
       const stdResult = parseFeeField(cells["standard_fee"], "Creators", fileRow, "standard_fee", ctx, issues);
       const maxResult = parseFeeField(cells["max_fee"], "Creators", fileRow, "max_fee", ctx, issues);
@@ -180,9 +193,17 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
       );
     }
 
+    const seenInvitationRows = new Set<string>();
     for (const row of invitations.rows) {
       const { fileRow, cells } = row;
       let rowOk = true;
+
+      const sig = rowSignature(cells);
+      if (seenInvitationRows.has(sig)) {
+        notes.push({ sheet: "Invitations", row: fileRow, column: null, text: "exact duplicate of an earlier row, ignored" });
+        continue;
+      }
+      seenInvitationRows.add(sig);
 
       const inviteIdRaw = cells["invite_id"];
       let inviteId = "";
@@ -190,10 +211,16 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         issues.push(issue("V05", "Invitations", fileRow, "invite_id", inviteIdRaw, "required field is blank", "Fill in an invite_id."));
         rowOk = false;
       } else {
-        inviteId = normalizeText(String(inviteIdRaw));
-        if (/[[\]{}:<>]|[\x00-\x1F]/.test(String(inviteIdRaw))) {
-          issues.push(issue("V16", "Invitations", fileRow, "invite_id", inviteId, "contains brackets, a colon, or a control character", "Use only plain characters in invite_id."));
-          rowOk = false;
+        inviteId = normalizeLine(String(inviteIdRaw));
+        // Brackets, braces, colons and angle brackets would break the subject-line tag the replies are matched on; swap them for "-".
+        if (/[[\]{}:<>]/.test(inviteId)) {
+          const cleaned = inviteId.replace(/\s*[[\]{}:<>]+\s*/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+          notes.push({ sheet: "Invitations", row: fileRow, column: "invite_id", text: `characters not allowed in an invite_id were replaced: "${inviteId}" -> "${cleaned}"` });
+          inviteId = cleaned;
+          if (inviteId === "") {
+            issues.push(issue("V16", "Invitations", fileRow, "invite_id", inviteIdRaw, "nothing is left of the invite_id once the disallowed characters are removed", "Give the invitation a plain id."));
+            rowOk = false;
+          }
         }
         const key = inviteId.toLowerCase();
         if (seenInviteIds.has(key)) {
@@ -209,7 +236,7 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         issues.push(issue("V05", "Invitations", fileRow, "creator_id", creatorIdRaw, "required field is blank", "Fill in a creator_id."));
         rowOk = false;
       } else {
-        creatorId = normalizeText(String(creatorIdRaw));
+        creatorId = normalizeLine(String(creatorIdRaw));
         if (!parsedCreators.has(creatorId.toLowerCase()) && !creatorIssueRows.has(fileRow)) {
           issues.push(issue("V06", "Invitations", fileRow, "creator_id", creatorId, "names a creator not on Creators", "Add this creator to the Creators sheet, or fix the creator_id."));
           rowOk = false;
@@ -223,7 +250,7 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         issues.push(issue("V05", "Invitations", fileRow, "campaign", campaignRaw, "required field is blank", "Fill in a campaign."));
         rowOk = false;
       } else {
-        campaign = normalizeText(String(campaignRaw));
+        campaign = normalizeLine(String(campaignRaw));
         if (containsUrl(campaign)) {
           campaign = stripUrls(campaign);
           notes.push({ sheet: "Invitations", row: fileRow, column: "campaign", text: "contained a URL, which was removed (creator emails never carry links)" });
@@ -240,7 +267,7 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         issues.push(issue("V05", "Invitations", fileRow, "deliverables", deliverablesRaw, "required field is blank", "Fill in deliverables."));
         rowOk = false;
       } else {
-        deliverables = normalizeText(String(deliverablesRaw));
+        deliverables = normalizeLine(String(deliverablesRaw));
         if (containsUrl(deliverables)) {
           deliverables = stripUrls(deliverables);
           notes.push({ sheet: "Invitations", row: fileRow, column: "deliverables", text: "contained a URL, which was removed (creator emails never carry links)" });

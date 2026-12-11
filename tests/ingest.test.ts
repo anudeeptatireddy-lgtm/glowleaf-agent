@@ -113,8 +113,18 @@ describe("F1 roster mess", () => {
     expect(codesOf(outcome)).toContain("V08");
   });
 
-  it("blocks shorthand fee '10k'", () => {
-    const buf = oneCreatorOneInvitation({ creator: { standard_fee: "10k" } });
+  it("reads shorthand fee '10k' as 10000 (cleaned, not blocked)", () => {
+    const buf = oneCreatorOneInvitation({ creator: { standard_fee: "10k", max_fee: "1.4L" } });
+    const outcome = validateWorkbook(readWorkbook(buf), { ...baseCtx, maxToStdRatio: 20 });
+    expect(outcome.status).toBe("OK");
+    if (outcome.status === "OK") {
+      expect(outcome.plan.creators[0].standardFee).toBe(10000);
+      expect(outcome.plan.creators[0].maxFee).toBe(140000);
+    }
+  });
+
+  it("still blocks a fee in words", () => {
+    const buf = oneCreatorOneInvitation({ creator: { standard_fee: "ten thousand" } });
     const outcome = validateWorkbook(readWorkbook(buf), baseCtx);
     expect(outcome.status).toBe("BLOCKED");
     expect(codesOf(outcome)).toContain("V09");
@@ -195,11 +205,14 @@ describe("F1 roster mess", () => {
     expect(codesOf(outcome)).toContain("V15");
   });
 
-  it("blocks CR/LF control characters in invite_id", () => {
+  it("cleans CR/LF and brackets out of invite_id instead of blocking", () => {
     const buf = oneCreatorOneInvitation({ invitation: { invite_id: "INV-001\n" } });
     const outcome = validateWorkbook(readWorkbook(buf), baseCtx);
-    expect(outcome.status).toBe("BLOCKED");
-    expect(codesOf(outcome)).toContain("V16");
+    expect(outcome.status).toBe("OK");
+    if (outcome.status === "OK") expect(outcome.plan.invitations[0].inviteId).toBe("INV-001");
+    const bracketed = validateWorkbook(readWorkbook(oneCreatorOneInvitation({ invitation: { invite_id: "[INV-002]: x" } })), baseCtx);
+    expect(bracketed.status).toBe("OK");
+    if (bracketed.status === "OK") expect(bracketed.plan.invitations[0].inviteId).toBe("INV-002-x");
   });
 
   it("blocks a suppressed creator", () => {
@@ -219,7 +232,7 @@ describe("F1 roster mess", () => {
       Creators: [
         CREATORS_HEADER,
         ["C001", "Riya", "not-an-email", "beauty", 10000, 14000],
-        ["C002", "Priya", "priya@example.com", "beauty", "10k", 14000],
+        ["C002", "Priya", "priya@example.com", "beauty", "ten thousand", 14000],
       ],
       Invitations: [INVITATIONS_HEADER, ["INV-001", "C001", "Launch", "1 reel", "2026-12-20", "manager@example.com"]],
     });

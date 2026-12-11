@@ -10,10 +10,19 @@ export function parseSingleEmail(raw: unknown, opts: { rejectNoreply?: boolean }
 
   let s = normalizeText(raw);
   if (s === "") return { ok: false, reason: "blank" };
+  // Cleaning, not rejecting: "mailto:" prefixes, spaces around the @, wrapping quotes/brackets and trailing punctuation
+  // are typing noise, not a different address.
+  s = s.replace(/^mailto:/i, "").replace(/\s*@\s*/g, "@");
   if (/\s/.test(s)) {
     s = extractEmailFromDisplayName(s);
-    if (/\s/.test(s)) return { ok: false, reason: "contains spaces" };
+    if (/\s/.test(s)) {
+      // "Riya Sharma riya@x.com": exactly one token holds an @, so that is the address; two means we cannot tell which.
+      const withAt = s.split(/\s+/).filter((t) => t.includes("@"));
+      if (withAt.length !== 1) return { ok: false, reason: withAt.length > 1 ? "several addresses in one cell" : "contains spaces" };
+      s = withAt[0];
+    }
   }
+  s = s.replace(/^[\s"'<(\[]+/, "").replace(/[\s"'>)\]\.,;:]+$/, "");
 
   const addressTokens = s.split(/[,;]/).map((t) => t.trim()).filter(Boolean);
   if (addressTokens.length > 1 && addressTokens.filter((t) => t.includes("@")).length > 1) {
