@@ -89,6 +89,7 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
     outboundCap: config.outboundCap,
     sendMode: config.sendMode,
     sandboxAllowlist: config.sandboxAllowlist,
+    trustRoster: config.trustRoster,
     operatorEmail: config.operatorEmail,
     globalHalt: config.halted,
     sendQuotaStop: config.sendQuotaStop,

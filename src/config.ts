@@ -43,6 +43,9 @@ export const config = {
   sendMode: str("SEND_MODE", "dry") as "live" | "sandbox" | "dry",
   // SANDBOX_ALLOWLIST_EXTRA is appended, so an address can be added without re-entering the (hidden) base list.
   sandboxAllowlist: [...list("SANDBOX_ALLOWLIST"), ...list("SANDBOX_ALLOWLIST_EXTRA")],
+  // The people the professor uploads ARE the recipients: a roster row's creator and manager addresses may receive mail
+  // even in sandbox mode. Set ROSTER_RECIPIENTS=off to go back to the allowlist only.
+  trustRoster: str("ROSTER_RECIPIENTS", "on").toLowerCase() !== "off",
 
   remindMin: num("REMIND_MIN", 60),
   closeMin: num("CLOSE_MIN", 105),

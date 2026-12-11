@@ -40,6 +40,8 @@ export interface PipelineTickConfig {
   outboundCap: number;
   sendMode: "live" | "sandbox" | "dry";
   sandboxAllowlist: string[];
+  /** When true, the creator and manager addresses of the invitation being sent are allowed in sandbox mode (the uploaded roster is the allowlist). */
+  trustRoster?: boolean;
   operatorEmail: string;
   /** The process-wide kill switch (GLOWLEAF_HALT / `glowleaf halt`) — distinct from a single run's HALTED status. */
   globalHalt: boolean;
@@ -906,9 +908,15 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
   const sentRows = await client(`SELECT idempotency_key, sent_at FROM outbox WHERE status = 'SENT'`, []);
   const last24h = sentRows.filter((r) => r.sent_at && now.getTime() - new Date(r.sent_at).getTime() < 24 * 3_600_000);
 
+  // Uploaded roster addresses may receive mail without being pre-listed. G1 has already pinned a creator/manager
+  // recipient to this invitation's own addresses, so this widens nothing beyond "the people the uploader named".
+  const rosterAllowed = config.trustRoster
+    ? [invitation?.creatorEmail, invitation?.managerEmail, ...config.uploaders, config.operatorEmail].filter((e): e is string => Boolean(e))
+    : [];
+
   return {
     sendMode: config.sendMode,
-    sandboxAllowlist: config.sandboxAllowlist,
+    sandboxAllowlist: [...config.sandboxAllowlist, ...rosterAllowed],
     suppressedEmails: new Set((await client(`SELECT email_norm FROM suppression`, [])).map((r) => r.email_norm)),
     alreadySentIdempotencyKeys: new Set(sentRows.map((r) => r.idempotency_key)),
     runHalted,

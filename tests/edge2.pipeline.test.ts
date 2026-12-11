@@ -364,6 +364,17 @@ describe("timers and run-level switches", () => {
     expect(w.mail.sent).toHaveLength(0);
   });
 
+  it("with the roster trusted, an uploaded creator outside the allowlist IS emailed", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "QUEUED", creator_email: "real.creator@gmail.com", manager_email: "agent.person@outlook.com" });
+    await tick(w, { ...cfg, trustRoster: true });
+    expect(sentTo(w, "real.creator@gmail.com")).toHaveLength(1);
+    // and the reply path works for them too: a plain yes confirms, and the confirmation reaches the same address
+    reply(w, inv, "Yes, 8000 works for me");
+    await tick(w, { ...cfg, trustRoster: true });
+    expect(sentTo(w, "real.creator@gmail.com").length).toBeGreaterThanOrEqual(2);
+  });
+
   it("a halted run sends no replies", async () => {
     const w = world();
     const inv = addInvitation(w);
