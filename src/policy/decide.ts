@@ -122,7 +122,12 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
   if (reading.signals.has("DISCLOSURE_REQUEST")) return [{ type: "SEND_TEMPLATE", template: "T15" }];
 
   // R8 — factual question vs. anything else.
-  if (reading.signals.has("QUESTION")) {
+  // A clear fee proposal phrased as a question ("Can you do 10000?") is a
+  // negotiation move, not an info request: let R9/R10 handle it.
+  const clearFeeMove =
+    reading.resolvedAmount !== null &&
+    (reading.feeStance === "PROPOSES_FEE" || reading.feeStance === "AGREES_TO_OFFER");
+  if (reading.signals.has("QUESTION") && !clearFeeMove) {
     if (reading.questionTopic === "fee" || reading.questionTopic === "deliverables" || reading.questionTopic === "deadline") {
       return [{ type: "SEND_TEMPLATE", template: "T14" }];
     }
