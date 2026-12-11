@@ -81,8 +81,123 @@ export function maxFeeAllowedIn(template: string): boolean {
   return template === "T04" || template === "T05";
 }
 
-function sign(body: string): string {
-  return `${body}\n\nTeam Glowleaf`;
+// ---------------------------------------------------------------------------
+// Voice. The agent still writes no free prose (3.3, C3): every sentence below is
+// fixed and reviewed. What varies is only WHICH reviewed phrasing a given creator
+// gets, chosen by a hash of (invite, template), so a retry or a replay always
+// renders the identical email, while two creators do not receive identical text.
+// Nothing here may use a word on the guard's banned list (maximum, max, ceiling,
+// cap, limit, budget, approved, up to, stretch, roster), a rupee figure other than
+// the ones passed in, a URL, or more than ~120 words (G4, G5, G9).
+// ---------------------------------------------------------------------------
+
+function hash(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function pick<T>(seed: string, salt: string, options: readonly T[]): T {
+  return options[hash(`${seed}|${salt}`) % options.length];
+}
+
+const TITLES = new Set(["dr", "dr.", "mr", "mr.", "mrs", "mrs.", "ms", "ms.", "miss", "prof", "prof.", "shri", "smt", "smt.", "sir"]);
+
+function nameCase(token: string): string {
+  const letters = token.replace(/[^\p{L}]/gu, "");
+  if (letters.length > 1 && (letters === letters.toUpperCase() || letters === letters.toLowerCase())) {
+    return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();
+  }
+  return token;
+}
+
+/**
+ * How a person would greet this creator: "Riya Sharma" -> "Riya", "Dr. Anu Rao" -> "Anu".
+ * A longer name ("Glow With Anu") is more likely a channel than a person, so it is kept whole.
+ * Whatever this returns is roster text, and the guard treats it as such (see rosterText).
+ */
+export function friendlyFirstName(raw: string | null | undefined): string {
+  const tokens = String(raw ?? "").trim().split(/\s+/).filter(Boolean);
+  while (tokens.length > 1 && TITLES.has(tokens[0].toLowerCase())) tokens.shift();
+  if (tokens.length === 0) return "there";
+  if (tokens.length <= 2) return nameCase(tokens[0]);
+  return tokens.map(nameCase).join(" ");
+}
+
+/** "8000" -> "8,000", "120000" -> "1,20,000". Anything that is not a plain whole number is left alone. */
+export function formatRupees(amount: string | number | undefined): string {
+  const s = String(amount ?? "").trim();
+  return /^\d+$/.test(s) ? Number(s).toLocaleString("en-IN") : s;
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/**
+ * A deadline as a person writes it: "15 January 2027". The database hands back a JS Date for a
+ * date column, and String(date) is "Fri Jan 15 2027 00:00:00 GMT+0000 (Coordinated Universal Time)",
+ * which is what creators were being sent.
+ */
+export function formatDeadline(raw: unknown): string {
+  const longDate = (d: Date, local: boolean) =>
+    local ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}` : `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return longDate(raw, raw.getHours() === 0 && raw.getMinutes() === 0);
+  }
+  const s = String(raw ?? "").trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return `${Number(iso[3])} ${MONTHS[Number(iso[2]) - 1]} ${iso[1]}`;
+  if (/\b(GMT|UTC)\b/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return longDate(d, d.getHours() === 0 && d.getMinutes() === 0);
+  }
+  return s;
+}
+
+const GREETINGS = ["Hi", "Hi", "Hello", "Hey"] as const;
+const SIGNOFFS = ["Thanks,", "Best,", "Warmly,", "Cheers,"] as const;
+const WARM_SIGNOFFS = ["All the best,", "Best wishes,", "Warmly,"] as const;
+const SOFT_SIGNOFFS = ["Warmly,", "Take care,"] as const;
+
+/** The sign-off block at the end of a body, so a clause can be slotted in just above it. */
+const SIGNOFF_RE = /\n\n(?:[A-Z][A-Za-z ]*,\n)?Team Glowleaf$/;
+
+export function insertBeforeSignoff(body: string, clause: string): string {
+  return SIGNOFF_RE.test(body) ? body.replace(SIGNOFF_RE, (tail) => `\n\n${clause}${tail}`) : `${body}\n\n${clause}`;
+}
+
+type Tone = "normal" | "warm" | "soft";
+
+function frame(v: { firstName: string; inviteId: string }, id: string, paragraphs: string, tone: Tone = "normal", opts: { greeting?: boolean } = {}): string {
+  const seed = `${v.inviteId}|${id}`;
+  const who = friendlyFirstName(v.firstName);
+  const greet = opts.greeting === false ? "" : `${pick(seed, "greet", GREETINGS)} ${who},\n\n`;
+  const sign = pick(seed, "sign", tone === "warm" ? WARM_SIGNOFFS : tone === "soft" ? SOFT_SIGNOFFS : SIGNOFFS);
+  return `${greet}${paragraphs}\n\n${sign}\nTeam Glowleaf`;
+}
+
+/** How a hold/decline note refers to what the creator raised. null = nothing specific worth repeating back. */
+const TOPIC_PHRASES: Record<string, string | null> = {
+  exclusivity: "exclusivity",
+  "usage rights": "usage rights",
+  "advance or payment terms": "payment terms",
+  "deadline change": "the deadline change",
+  "deliverable change": "the change to the deliverables",
+  "contract or legal doc": "the contract",
+  "barter or free": "barter or free products",
+  "long term": "a longer-term arrangement",
+  "tax term": "tax terms",
+  "scope change": "the change in scope",
+  "payment route": "the payment details",
+  "the fee change": "the fee change",
+};
+
+function topicPhrase(label: string | undefined): string | null {
+  const key = String(label ?? "").trim().toLowerCase();
+  if (key in TOPIC_PHRASES) return TOPIC_PHRASES[key];
+  return null; // an internal reason (unverified sender, legal, agent error...) is never read back to a creator
 }
 
 export function creatorSubject(vars: CreatorTemplateVars, isReply: boolean): string {
@@ -90,67 +205,164 @@ export function creatorSubject(vars: CreatorTemplateVars, isReply: boolean): str
   return isReply ? `Re: ${base}` : base;
 }
 
+interface Slots {
+  who: string;
+  offer: string;
+  fee: string;
+  ask: string;
+  best: string;
+  deliverables: string;
+  deadline: string;
+  campaign: string;
+}
+
+function slots(v: CreatorTemplateVars): Slots {
+  return {
+    who: friendlyFirstName(v.firstName),
+    offer: formatRupees(v.offer),
+    fee: formatRupees(v.fee),
+    ask: formatRupees(v.ask),
+    best: formatRupees(v.bestOffer),
+    deliverables: v.deliverables,
+    deadline: formatDeadline(v.deadline),
+    campaign: v.campaign,
+  };
+}
+
 export function renderCreatorTemplate(id: TemplateId, v: CreatorTemplateVars): RenderedMessage {
   // TemplateId never includes "T01" (it has its own renderT01, below) or
   // T07/T09/T10 (likewise) — everything this function renders is a reply.
   const subject = creatorSubject(v, true);
+  const seed = `${v.inviteId}|${id}`;
+  const s = slots(v);
   let body: string;
 
   switch (id) {
     case "T02":
-      body = sign(
-        `Hi ${v.firstName},\n\nConfirmed: ₹${v.fee} for ${v.deliverables} on ${v.campaign}, posting by ${v.deadline}.\n\nIf anything here differs from what you expected, just reply and tell us. Our team will follow up with next steps.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Wonderful, we're all set! That's ₹${s.fee} for ${s.deliverables} on ${s.campaign}, going live by ${s.deadline}.\n\nIf anything there doesn't match what you had in mind, just reply and tell us. Our team will be in touch soon with next steps.`,
+          `Great, thank you! We've got you down for ${s.deliverables} on ${s.campaign} at ₹${s.fee}, posted by ${s.deadline}.\n\nIf something looks off, reply and let us know. Our team will follow up with the next steps shortly.`,
+          `Perfect, that's agreed: ₹${s.fee} for ${s.deliverables} on ${s.campaign}, live by ${s.deadline}.\n\nShout if any of that isn't how you remember it. Someone from our team will be in touch about next steps.`,
+        ]),
       );
       break;
     case "T04":
-      body = sign(
-        `Hi ${v.firstName},\n\nThanks for sharing your rate. ₹${v.ask} is more than we can offer for this campaign. Our best offer is ₹${v.bestOffer} for ${v.deliverables}, posting by ${v.deadline}.\n\nIf that works, reply "Yes, ₹${v.bestOffer}" and we'll confirm.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Thanks for sharing your rate. We can't do ₹${s.ask} on this one, but the best we can offer is ₹${s.best} for ${s.deliverables}, posted by ${s.deadline}.\n\nIf that works for you, reply "Yes, ₹${s.best}" and we'll confirm right away.`,
+          `Appreciate you being upfront about your rate. ₹${s.ask} is a bit above what we can do here. Our best offer is ₹${s.best} for ${s.deliverables}, with posting by ${s.deadline}.\n\nIf you're happy with that, just reply "Yes, ₹${s.best}" and we'll get it confirmed.`,
+          `Thanks for coming back to us with that. ₹${s.ask} is more than we're able to offer for this campaign, so the best we can do is ₹${s.best} for ${s.deliverables}, by ${s.deadline}.\n\nIf that sounds fair, reply "Yes, ₹${s.best}" and we'll lock it in.`,
+        ]),
       );
       break;
     case "T05":
-      body = sign(
-        `Hi ${v.firstName},\n\nThank you for considering it. We're not able to go beyond ₹${v.bestOffer} on this one, so we'll leave it here. Wishing you all the best with your content.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Thanks for thinking it over. We aren't able to go beyond ₹${s.best} on this one, so we'll leave it here. We'd love to work together another time, and we wish you all the best with your content.`,
+          `Totally understand. ₹${s.best} is as far as we can go on this campaign, so we'll step back for now. Thank you for your time, and best of luck with everything you're creating.`,
+        ]),
+        "warm",
       );
       break;
     case "T06":
-      body = sign(
-        `Hi ${v.firstName},\n\nThanks for the quick reply. Just to be sure we're aligned: are you happy to do ${v.deliverables} for ₹${v.offer}, posting by ${v.deadline}? A simple "Yes, ₹${v.offer}" is all we need.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Thanks for getting back to us so quickly. Just so we're on the same page: are you happy with ${s.deliverables} for ₹${s.offer}, posted by ${s.deadline}? A quick "Yes, ₹${s.offer}" is all we need to confirm.`,
+          `Thanks for the reply! Before we lock anything in, can you confirm you're good with ₹${s.offer} for ${s.deliverables}, posting by ${s.deadline}? Reply "Yes, ₹${s.offer}" and we're set.`,
+          `Appreciate the reply. To make sure we've understood you correctly: ₹${s.offer} for ${s.deliverables}, live by ${s.deadline}. Does that work for you? A simple "Yes, ₹${s.offer}" will do.`,
+        ]),
       );
       break;
     case "T06b":
-      body = sign(
-        `Hi ${v.firstName},\n\nThanks for your reply. So we read it correctly, could you tell us the fee you have in mind as one total in rupees for ${v.deliverables}? Just one number is all we need.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Thanks for your reply. We want to make sure we read it right. Could you tell us the single total fee you have in mind for ${s.deliverables}, in rupees?`,
+          `Thanks for getting back to us. So we don't get it wrong, what's the one total fee, in rupees, you'd like for ${s.deliverables}?`,
+          `Appreciate the reply! To avoid any mix-up, could you share your fee as one total amount in rupees for ${s.deliverables}?`,
+        ]),
       );
       break;
     case "T06c":
-      body = sign(
-        `Hi ${v.firstName},\n\nThanks for your message. Which collaboration is it about: ${v.campaignList}? A quick note on which one is all we need.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Thanks for your message. We have a few things going with you right now (${v.campaignList}), so which one are you replying about?`,
+          `Thanks for writing in! Just so we match this up properly, which of these collaborations is your message about: ${v.campaignList}?`,
+        ]),
       );
       break;
     case "T06d":
-      body = sign(
-        `Hi ${v.firstName},\n\nThanks for your reply. Could you give us one total fee for ${v.deliverables}, rather than a price per item? Just one number is all we need.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Thanks for your reply. Could you give us a single total fee for ${s.deliverables}, instead of a rate per item? That makes it easier for us to take forward.`,
+          `Thanks for getting back to us. We'd need one total fee for ${s.deliverables} rather than a price for each item. What total did you have in mind?`,
+        ]),
       );
       break;
     case "T11":
-      body = sign(`Understood, ${v.firstName}. We'll close this here. Thank you for your time.`);
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Understood, and thanks for letting us know. We'll close this out on our side. If things change, we'd be glad to hear from you.`,
+          `No problem at all. Thanks for your time, and we'll leave it here.`,
+        ]),
+        "warm",
+      );
       break;
     case "T12":
-      body = `Dear ${v.firstName}, we're very sorry to hear this. Please take all the time you need. There is nothing to do on our side right now.\n\nTeam Glowleaf`;
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `We're so sorry to hear this. Please don't worry about anything on our side, and take all the time you need. There's nothing for you to do right now.`,
+          `We're very sorry to hear this. There's nothing you need to do on our end, so please take whatever time you need.`,
+        ]),
+        "soft",
+      );
       break;
     case "T13":
-      body = sign(
-        `Hi ${v.firstName},\n\nI'm an automated assistant working with the Glowleaf team, and a person from the team can step in on anything beyond this offer. On the offer itself: ₹${v.offer} for ${v.deliverables}, posting by ${v.deadline}. If that works, reply "Yes, ₹${v.offer}".`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Good question. I'm an automated assistant working with the Glowleaf team, and a person from the team can step in on anything beyond this offer.\n\nOn the offer itself: ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}. If that works, reply "Yes, ₹${s.offer}".`,
+          `Fair thing to ask! Yes, I'm an automated assistant helping the Glowleaf team with these emails, and a person from the team can step in on anything beyond the offer.\n\nThe offer is ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}. Reply "Yes, ₹${s.offer}" if you're happy with it.`,
+        ]),
       );
       break;
     case "T14":
-      body = sign(
-        `Hi ${v.firstName},\n\nQuick answers: the deliverables are ${v.deliverables}; posting by ${v.deadline}; the fee on offer is ₹${v.offer}. Reply "Yes, ₹${v.offer}" if that works for you.`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `Happy to clarify. It's ${s.deliverables}, posted by ${s.deadline}, and the fee on offer is ₹${s.offer}. If that works for you, just reply "Yes, ₹${s.offer}".`,
+          `Sure thing. The details: ${s.deliverables}, going live by ${s.deadline}, for ₹${s.offer}. Reply "Yes, ₹${s.offer}" whenever you're ready to go ahead.`,
+        ]),
       );
       break;
     case "T15":
-      body = sign(
-        `Hi ${v.firstName},\n\nWe're not able to share how fees are set or what others are paid, but we're happy to talk about your rate for this campaign. What figure did you have in mind?`,
+      body = frame(
+        v,
+        id,
+        pick(seed, "body", [
+          `We can't share how fees are set or what other creators are paid, but we're always happy to talk about your rate for this campaign. What figure did you have in mind?`,
+          `That's not something we're able to share, unfortunately, but we're glad to discuss your own rate for this campaign. What number did you have in mind?`,
+        ]),
       );
       break;
     default:
@@ -161,18 +373,25 @@ export function renderCreatorTemplate(id: TemplateId, v: CreatorTemplateVars): R
 }
 
 export function renderT01(v: CreatorTemplateVars): RenderedMessage {
+  const seed = `${v.inviteId}|T01`;
+  const s = slots(v);
+  const by = /\bIST\b/i.test(String(v.replyBy)) ? String(v.replyBy) : `${v.replyBy} IST`;
+  const who = friendlyFirstName(v.firstName);
+  const greet = `${pick(seed, "greet", GREETINGS)} ${who},`;
+  const sign = pick(seed, "sign", SIGNOFFS);
+  const main = pick(seed, "body", [
+    `We'd really like to work with you on ${s.campaign}. The plan is ${s.deliverables}, posted by ${s.deadline}, and we're offering ₹${s.offer} for it.\n\nIf that sounds good, just reply "Yes, ₹${s.offer}" and we'll take it from there. Want to talk it over first? Tell us what figure you had in mind.\n\nIt'd be great to hear back by ${by}.`,
+    `Hope you're doing well! We have a collaboration in mind for ${s.campaign}: ${s.deliverables}, live by ${s.deadline}, for ₹${s.offer}.\n\nIf you're in, reply "Yes, ₹${s.offer}" and we'll get started. If you'd like something different, just tell us the figure you have in mind.\n\nCould you let us know by ${by}?`,
+    `We'd love to have you on board for ${s.campaign}. We're looking at ${s.deliverables}, posted by ${s.deadline}, for ₹${s.offer}.\n\nHappy to go ahead? Just reply "Yes, ₹${s.offer}" and we'll lock it in. If you'd prefer to discuss, send us the number you're thinking of.\n\nA reply by ${by} would be perfect.`,
+  ]);
   return {
     subject: creatorSubject(v, false),
     body: [
-      `Hi ${v.firstName},`,
+      greet,
       "",
-      `We'd love to work with you on ${v.campaign}: ${v.deliverables}, posting by ${v.deadline}, for ₹${v.offer}.`,
+      main,
       "",
-      `If that works, reply "Yes, ₹${v.offer}" and we'll take it from there. If you'd like to talk it through, tell us the figure you have in mind.`,
-      "",
-      `Could you reply by ${v.replyBy}?`,
-      "",
-      "Thanks,",
+      sign,
       "Team Glowleaf",
       "",
       "(If you'd rather not hear from us about collaborations, just reply and let us know.)",
@@ -181,32 +400,76 @@ export function renderT01(v: CreatorTemplateVars): RenderedMessage {
 }
 
 export function renderT07(v: CreatorTemplateVars): RenderedMessage {
+  const seed = `${v.inviteId}|T07`;
+  const s = slots(v);
   return {
     subject: creatorSubject(v, true),
-    body: sign(
-      `Hi ${v.firstName},\n\nA quick nudge on the ${v.campaign} offer: ₹${v.offer} for ${v.deliverables}, posting by ${v.deadline}. If it's a yes, reply "Yes, ₹${v.offer}". If it isn't for you, no worries at all.`,
+    body: frame(
+      v,
+      "T07",
+      pick(seed, "body", [
+        `Just a gentle nudge on the ${s.campaign} offer: ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}. If it's a yes, reply "Yes, ₹${s.offer}". And if it's not for you, no worries at all.`,
+        `Circling back on ${s.campaign} in case it got buried: we're offering ₹${s.offer} for ${s.deliverables}, with posting by ${s.deadline}. Reply "Yes, ₹${s.offer}" if you're in, or let us know if it's not the right fit.`,
+        `Following up on our note about ${s.campaign}. The offer is ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}. Happy to hear a yes, a counter, or a no, whatever suits you.`,
+      ]),
     ),
   };
 }
 
-export function renderT08HoldClause(v: { topicLabel: string }): string {
-  return `We've also noted your request about ${v.topicLabel}. Our team will come back to you on that, and nothing is agreed on it yet.`;
+/** A sentence for "we noted what you raised; the team will come back; nothing is agreed". Works alone or slotted above a sign-off. */
+export function renderT08HoldClause(v: { topicLabel: string; inviteId?: string }): string {
+  const seed = `${v.inviteId ?? ""}|T08`;
+  const topic = topicPhrase(v.topicLabel);
+  if (!topic) {
+    return pick(seed, "clause", [
+      `Thanks for your message. We've passed it on to our team and they'll come back to you directly. Nothing's been agreed on it yet.`,
+      `Thanks for flagging that. Our team will take a look and get back to you, and nothing is agreed on it until they do.`,
+    ]);
+  }
+  return pick(seed, "clause", [
+    `On ${topic}: we've passed that on to our team and they'll come back to you. Nothing's agreed on it yet.`,
+    `We've noted what you said about ${topic}. Our team will get back to you on it, and nothing is agreed on that until they do.`,
+  ]);
+}
+
+/** A hold note sent on its own (T08), rather than appended to another template. */
+export function renderT08(v: CreatorTemplateVars & { topicLabel: string }): RenderedMessage {
+  return {
+    subject: creatorSubject(v, true),
+    body: frame(v, "T08", renderT08HoldClause({ topicLabel: v.topicLabel, inviteId: v.inviteId })),
+  };
 }
 
 export function renderT09(v: CreatorTemplateVars): RenderedMessage {
+  const seed = `${v.inviteId}|T09`;
+  const s = slots(v);
+  const about = topicPhrase(v.topicLabel) ?? "the next steps";
   return {
     subject: creatorSubject(v, true),
-    body: sign(
-      `Hi ${v.firstName},\n\nConfirmed: ₹${v.fee} for ${v.deliverables} on ${v.campaign}, posting by ${v.deadline}. Our team will follow up with you directly on ${v.topicLabel}.`,
+    body: frame(
+      v,
+      "T09",
+      pick(seed, "body", [
+        `Good news: we're confirmed at ₹${s.fee} for ${s.deliverables} on ${s.campaign}, posted by ${s.deadline}. Our team will be in touch with you directly about ${about}.`,
+        `All sorted! ₹${s.fee} for ${s.deliverables} on ${s.campaign} is confirmed, with posting by ${s.deadline}. Someone from our team will reach out to you directly about ${about}.`,
+      ]),
     ),
   };
 }
 
 export function renderT10(v: CreatorTemplateVars): RenderedMessage {
+  const seed = `${v.inviteId}|T10`;
+  const s = slots(v);
+  const what = topicPhrase(v.topicLabel) ?? "that";
   return {
     subject: creatorSubject(v, true),
-    body: sign(
-      `Hi ${v.firstName},\n\nThanks for asking. We're not able to take on ${v.topicLabel} for this one. The offer stands: ₹${v.offer} for ${v.deliverables}, posting by ${v.deadline}. Reply "Yes, ₹${v.offer}" if that works.`,
+    body: frame(
+      v,
+      "T10",
+      pick(seed, "body", [
+        `Thanks for asking. We're not able to take on ${what} for this one, but the offer stands: ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}. If that works, reply "Yes, ₹${s.offer}".`,
+        `Thanks for raising it. Unfortunately we can't do ${what} on this campaign. The offer is still open though: ₹${s.offer} for ${s.deliverables}, posting by ${s.deadline}. Just reply "Yes, ₹${s.offer}" if you're happy with that.`,
+      ]),
     ),
   };
 }

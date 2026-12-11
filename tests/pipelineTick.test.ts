@@ -93,7 +93,7 @@ describe("pipelineTick integration (M4 steps 3-7)", () => {
     expect(result.outboxFlushed).toBe(1);
     expect(mail.sent).toHaveLength(1);
     expect(mail.sent[0].subject).toContain("[INV-001]");
-    expect(mail.sent[0].body).toContain("10000");
+    expect(mail.sent[0].body.replace(/,/g, "")).toContain("10000");
   });
 
   it("fires one reminder at 60 minutes, then closes as NO_RESPONSE by 105, then summarises at the hard SLA", async () => {
@@ -229,7 +229,7 @@ describe("pipelineTick integration (M4 steps 3-7)", () => {
 
     const sent = mail.sent.find((m) => m.subject.includes("[INV-002]"))!;
     expect(sent).toBeTruthy();
-    expect(sent.body).toContain("8000"); // the standard fee, never the max
+    expect(sent.body.replace(/,/g, "")).toContain("8000"); // the standard fee, never the max
     expect(sent.body).not.toContain("11000");
 
     expect(db.runs[0].first_send_at).toBe(clock.now().toISOString());

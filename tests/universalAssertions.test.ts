@@ -212,7 +212,7 @@ describe("universal assertions (14.2)", () => {
     const byInvite = new Map<string, number>();
     for (const r of counterRows) byInvite.set(r.invite_id!, (byInvite.get(r.invite_id!) ?? 0) + 1);
     for (const count of byInvite.values()) expect(count).toBeLessThanOrEqual(1);
-    for (const r of counterRows) expect(r.body).toContain(`₹${maxFees.get(r.invite_id!)}`);
+    for (const r of counterRows) expect(r.body.replace(/,/g, "")).toContain(`₹${maxFees.get(r.invite_id!)}`);
 
     // A3: max_fee never appears outside T04/T05; no banned word anywhere.
     const banned = ["maximum", "max", "ceiling", "cap", "limit", "budget", "approved", "up to", "stretch", "roster"];
@@ -220,7 +220,7 @@ describe("universal assertions (14.2)", () => {
       if (row.kind !== "T04" && row.kind !== "T05") {
         for (const [id, mf] of maxFees) {
           if (row.invite_id && row.invite_id !== id) continue;
-          expect(row.body.includes(`₹${mf}`) && row.invite_id === id).toBe(false);
+          expect(row.body.replace(/,/g, "").includes(`₹${mf}`) && row.invite_id === id).toBe(false);
         }
       }
       for (const word of banned) {

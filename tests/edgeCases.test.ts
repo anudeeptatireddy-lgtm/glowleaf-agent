@@ -137,7 +137,8 @@ describe("edge cases: every creator reply gets a sane, deliverable outcome", () 
         break;
       case "counter":
         expect(inv.phase, summary).toBe("COUNTERED");
-        expect(toCreator.some((m) => /best offer is ₹12000/.test(m.body)), summary).toBe(true);
+        // the counter quotes the best offer and the exact "Yes, ₹…" reply cue (amounts are shown with thousands separators)
+        expect(toCreator.some((m) => /Yes, ₹12,000/.test(m.body)), summary).toBe(true);
         break;
       case "close":
         expect(["DECLINED", "CLOSED", "NO_RESPONSE", "DROPPED"].includes(inv.phase) || inv.phase.startsWith("DECLIN"), summary).toBe(true);

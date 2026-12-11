@@ -13,7 +13,7 @@ import { matchThread } from "../pipeline/threadMatch.js";
 import { processMessage } from "../pipeline/processMessage.js";
 import { applyActions } from "../pipeline/applyActions.js";
 import { dueTimer, hardSlaDue, type TimerConfig } from "./timers.js";
-import { renderCreatorTemplate, renderT01, renderT07, renderT08HoldClause, renderT09, renderT10, creatorSubject } from "../outbound/templates.js";
+import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff } from "../outbound/templates.js";
 import { renderEscalationBody, escalationSubject } from "../report/escalation.js";
 import { parseManagerCommand } from "../pipeline/managerCommands.js";
 import { verifyManagerCommandSender } from "../pipeline/verify.js";
@@ -112,7 +112,7 @@ async function openEscalationAndNotify(
     creatorEmail: invRow.creator_email,
     campaign: invRow.campaign,
     deliverables: invRow.deliverables,
-    deadline: String(invRow.post_deadline).slice(0, 10),
+    deadline: formatDeadline(invRow.post_deadline),
     standardFee: invRow.standard_fee,
     maxFee: invRow.max_fee,
     position,
@@ -233,7 +233,7 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     name: inv.creator_name,
     campaign: inv.campaign,
     deliverables: inv.deliverables,
-    deadline: String(inv.post_deadline).slice(0, 10),
+    deadline: formatDeadline(inv.post_deadline),
     inviteId: inv.invite_id,
     topicLabel,
   };
@@ -266,12 +266,13 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     } else {
       await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
       await close("PROCEED");
+      const hold = renderT08({ ...base, topicLabel } as any);
       await enqueueOutbox(client, {
         inviteId: inv.invite_id,
         kind: "T08",
         to: inv.creator_email,
-        subject: creatorSubject(base as any, true),
-        body: `Hi ${inv.creator_name},\n\n${renderT08HoldClause({ topicLabel })}\n\nTeam Glowleaf`,
+        subject: hold.subject,
+        body: hold.body,
         idempotencyKey: `${inv.invite_id}:T08:mgr`,
       });
     }
@@ -514,12 +515,21 @@ export async function processInbound(
         if (sendsRealTemplate) continue;
         const topic = topicLabelFromReason(String((instr.vars as any)?.topic ?? ""));
         const n = (invRow.holds_sent ?? 0) + 1;
+        const hold = renderT08({
+          firstName: invRow.creator_name,
+          name: invRow.creator_name,
+          campaign: invRow.campaign,
+          deliverables: invRow.deliverables,
+          deadline: invRow.post_deadline,
+          inviteId: match.inviteId,
+          topicLabel: topic,
+        } as any);
         await enqueueOutbox(client, {
           inviteId: match.inviteId,
           kind: "T08",
           to: invRow.creator_email,
-          subject: creatorSubject({ name: invRow.creator_name, campaign: invRow.campaign, inviteId: match.inviteId } as any, true),
-          body: `Hi ${invRow.creator_name},\n\n${renderT08HoldClause({ topicLabel: topic })}\n\nTeam Glowleaf`,
+          subject: hold.subject,
+          body: hold.body,
           idempotencyKey: `${match.inviteId}:T08:${n}`,
         });
         continue;
@@ -538,8 +548,11 @@ export async function processInbound(
       const rendered = renderCreatorTemplate(instr.template as TemplateId, vars as any);
       const holdInstr = applied.outboxInstructions.find((i) => i.template === "hold-clause-append");
       if (holdInstr) {
-        const clause = renderT08HoldClause({ topicLabel: topicLabelFromReason(String((holdInstr.vars as any)?.topic ?? "")) });
-        rendered.body = rendered.body.replace(/\n\nTeam Glowleaf$/, `\n\n${clause}\n\nTeam Glowleaf`);
+        const clause = renderT08HoldClause({
+          topicLabel: topicLabelFromReason(String((holdInstr.vars as any)?.topic ?? "")),
+          inviteId: match.inviteId,
+        });
+        rendered.body = insertBeforeSignoff(rendered.body, clause);
       }
       const n = (invRow[`${budgetKeyFor(instr.template as TemplateId)}_sent`] ?? 0) + 1;
       await enqueueOutbox(client, {
@@ -839,7 +852,8 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
         remindersSent: r.reminders_sent,
         holdsSent: r.holds_sent,
         outboundCount: r.outbound_count,
-        rosterText: [r.creator_name, r.campaign, r.deliverables].filter((x): x is string => typeof x === "string"),
+        // The greeting uses the creator's first name ("Max Verma" -> "Max"), which is roster text too.
+        rosterText: [r.creator_name, friendlyFirstName(r.creator_name), r.campaign, r.deliverables].filter((x): x is string => typeof x === "string"),
       };
 
       const runRows = await client(`SELECT status FROM runs WHERE run_id = $1`, [r.run_id]);
