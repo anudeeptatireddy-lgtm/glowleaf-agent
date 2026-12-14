@@ -748,7 +748,7 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
       [run.run_id, now.toISOString()],
     );
 
-    const invRows = await client(`SELECT invite_id, phase, locked_fee, escalation_open FROM invitations WHERE run_id = $1 ORDER BY invite_id`, [
+    const invRows = await client(`SELECT invite_id, phase, locked_fee, escalation_open, manager_email FROM invitations WHERE run_id = $1 ORDER BY invite_id`, [
       run.run_id,
     ]);
     const lines: SummaryLine[] = invRows.map((r) => ({
@@ -758,13 +758,23 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
     }));
     const body = renderSummaryBody(lines);
 
-    const inserted = await client(
-      `INSERT INTO outbox (invite_id, kind, "to", subject, body, idempotency_key, status)
-       VALUES (NULL, 'summary', $1, 'Creator outreach summary', $2, $3, 'PENDING')
-       ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
-      [run.uploader, body, `${run.run_id}:SUMMARY`],
-    );
-    if (inserted.length > 0) {
+    // The summary is the manager's mail (PRD 5.2: "The manager receives ... M3 Summary"), so it goes to the
+    // manager_email named in the roster, not to whoever happened to upload the file. A run with several managers
+    // sends each of them the full summary. Only a roster with no manager at all falls back to the uploader.
+    const managers = [...new Set(invRows.map((r) => String(r.manager_email ?? "").trim().toLowerCase()).filter(Boolean))];
+    const recipients = managers.length > 0 ? managers : [String(run.uploader)];
+
+    let queued = false;
+    for (const to of recipients) {
+      const inserted = await client(
+        `INSERT INTO outbox (invite_id, kind, "to", subject, body, idempotency_key, status)
+         VALUES (NULL, 'summary', $1, 'Creator outreach summary', $2, $3, 'PENDING')
+         ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+        [to, body, recipients.length > 1 ? `${run.run_id}:SUMMARY:${to}` : `${run.run_id}:SUMMARY`],
+      );
+      if (inserted.length > 0) queued = true;
+    }
+    if (queued) {
       await client(`UPDATE runs SET status = 'SUMMARISED', summary_sent_at = $2 WHERE run_id = $1`, [run.run_id, now.toISOString()]);
       sent = true;
     }
@@ -848,7 +858,7 @@ export async function runPipelineTick(params: {
   };
 }
 
-async function buildGuardContext(client: NeonLike, row: { invite_id: string | null; kind: string }, now: Date, config: PipelineTickConfig): Promise<GuardContext> {
+async function buildGuardContext(client: NeonLike, row: { invite_id: string | null; kind: string; idempotency_key?: string }, now: Date, config: PipelineTickConfig): Promise<GuardContext> {
   let invitation: InvitationSnapshot | undefined;
   let runHalted = false;
   let isHandledEscalation = false;
@@ -911,8 +921,14 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
   // Uploaded roster addresses may receive mail without being pre-listed. G1 has already pinned a creator/manager
   // recipient to this invitation's own addresses, so this widens nothing beyond "the people the uploader named".
   // Sandbox mode only: "dry" must stay dry, so it never gains recipients from a roster.
+  // The run-level summary has no single invitation to read its recipient from, so its run's own managers count.
+  let runManagers: string[] = [];
+  if (config.trustRoster && config.sendMode === "sandbox" && !row.invite_id && row.kind === "summary" && row.idempotency_key) {
+    const runId = row.idempotency_key.split(":")[0];
+    runManagers = (await client(`SELECT manager_email FROM invitations WHERE run_id = $1`, [runId])).map((r) => String(r.manager_email ?? "")).filter(Boolean);
+  }
   const rosterAllowed = config.trustRoster && config.sendMode === "sandbox"
-    ? [invitation?.creatorEmail, invitation?.managerEmail, ...config.uploaders, config.operatorEmail].filter((e): e is string => Boolean(e))
+    ? [invitation?.creatorEmail, invitation?.managerEmail, ...runManagers, ...config.uploaders, config.operatorEmail].filter((e): e is string => Boolean(e))
     : [];
 
   return {

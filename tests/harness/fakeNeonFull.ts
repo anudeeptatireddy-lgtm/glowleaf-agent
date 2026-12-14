@@ -217,12 +217,16 @@ export class FakeNeonFull {
       }
       return [];
     }
-    if (t.startsWith("SELECT invite_id, phase, locked_fee, escalation_open FROM invitations WHERE run_id")) {
+    if (t.startsWith("SELECT invite_id, phase, locked_fee, escalation_open")) {
       const [runId] = params as [string];
       return this.invitations
         .filter((i) => i.run_id === runId)
         .sort((a, b) => a.invite_id.localeCompare(b.invite_id))
-        .map((i) => ({ invite_id: i.invite_id, phase: i.phase, locked_fee: i.locked_fee, escalation_open: i.escalation_open }));
+        .map((i) => ({ invite_id: i.invite_id, phase: i.phase, locked_fee: i.locked_fee, escalation_open: i.escalation_open, manager_email: i.manager_email }));
+    }
+    if (t.startsWith("SELECT manager_email FROM invitations WHERE run_id")) {
+      const [runId] = params as [string];
+      return this.invitations.filter((i) => i.run_id === runId).map((i) => ({ manager_email: i.manager_email }));
     }
     if (t.includes("i.phase = 'QUEUED' AND r.status = 'ACTIVE'")) {
       const out: Record<string, any>[] = [];

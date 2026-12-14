@@ -32,6 +32,7 @@ jobs:
         run: |
           end=$((SECONDS + 300))
           queued=0
+          ok=0
           # Queue the next run with retries. --ref skips the GraphQL "default branch" lookup that 502/504'd on
           # 2026-12-11 and broke the chain for good (GitHub's own cron restart is too sparse to rely on).
           queue_next() {
@@ -44,9 +45,17 @@ jobs:
           while [ $SECONDS -lt $end ]; do
             code=$(curl -s -o /tmp/out.json -w '%{http_code}' --max-time 55 -H "x-tick-secret: $TICK_SECRET" "$TICK_URL" || echo 000)
             echo "$(date -u +%T) -> $code $(head -c 300 /tmp/out.json 2>/dev/null)"
+            [ "$code" = "200" ] && ok=$((ok + 1))
             if [ $queued -eq 0 ] && [ $SECONDS -ge 150 ]; then
               if queue_next; then queued=1; fi
             fi
             sleep 30
           done
           [ $queued -eq 1 ] || queue_next
+          # A scheduler that is being turned away (a sign-in redirect, a wrong secret, a crash) must not look
+          # healthy: on 2026-12-14 every ping got a 302 for hours while this job stayed green. No 200 in a whole
+          # run means the agent did not tick at all, so fail the run (GitHub emails the owner about a red run).
+          if [ $ok -eq 0 ]; then
+            echo "::error::No ping got a 200 in this run: the agent did not tick. Check /api/tick, the secret, and Vercel protection."
+            exit 1
+          fi
