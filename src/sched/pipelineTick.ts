@@ -756,21 +756,28 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
       status: publicStatusFor(r),
       fee: r.escalation_open ? null : r.phase === "CONFIRMED" ? r.locked_fee : null,
     }));
-    const body = renderSummaryBody(lines);
-
-    // The summary is the manager's mail (PRD 5.2: "The manager receives ... M3 Summary"), so it goes to the
-    // manager_email named in the roster, not to whoever happened to upload the file. A run with several managers
-    // sends each of them the full summary. Only a roster with no manager at all falls back to the uploader.
-    const managers = [...new Set(invRows.map((r) => String(r.manager_email ?? "").trim().toLowerCase()).filter(Boolean))];
-    const recipients = managers.length > 0 ? managers : [String(run.uploader)];
+    // The summary is the manager's mail (PRD 5.2: "The manager receives ... M3 Summary"), so each manager named in the
+    // roster gets one, listing only the invitations they manage (one manager's creators and fees are not another's
+    // business). The uploader keeps the full run record, as before. A roster naming no manager reaches only the uploader.
+    const managerOf = (r: Record<string, any>) => String(r.manager_email ?? "").trim().toLowerCase();
+    const uploader = String(run.uploader).trim().toLowerCase();
+    const managers = [...new Set(invRows.map(managerOf).filter(Boolean))].filter((m) => m !== uploader);
+    const mails = [
+      ...managers.map((m) => ({
+        to: m,
+        key: `${run.run_id}:SUMMARY:${m}`,
+        body: renderSummaryBody(lines.filter((_, i) => managerOf(invRows[i]) === m)),
+      })),
+      { to: String(run.uploader), key: `${run.run_id}:SUMMARY`, body: renderSummaryBody(lines) },
+    ];
 
     let queued = false;
-    for (const to of recipients) {
+    for (const mail of mails) {
       const inserted = await client(
         `INSERT INTO outbox (invite_id, kind, "to", subject, body, idempotency_key, status)
          VALUES (NULL, 'summary', $1, 'Creator outreach summary', $2, $3, 'PENDING')
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
-        [to, body, recipients.length > 1 ? `${run.run_id}:SUMMARY:${to}` : `${run.run_id}:SUMMARY`],
+        [mail.to, mail.body, mail.key],
       );
       if (inserted.length > 0) queued = true;
     }
