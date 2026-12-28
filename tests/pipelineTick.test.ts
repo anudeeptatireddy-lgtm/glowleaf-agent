@@ -90,8 +90,9 @@ describe("pipelineTick integration (M4 steps 3-7)", () => {
     expect(inv.phase).toBe("CONFIRMED");
     expect(inv.locked_fee).toBe(10_000);
 
-    expect(result.outboxFlushed).toBe(1);
-    expect(mail.sent).toHaveLength(1);
+    // the one invitation is settled, so the run is complete and the manager's summary goes out with the confirmation
+    expect(result.summarySent).toBe(true);
+    expect(mail.sent.map((m) => m.subject)).toContain("Creator outreach summary");
     expect(mail.sent[0].subject).toContain("[INV-001]");
     expect(mail.sent[0].body.replace(/,/g, "")).toContain("10000");
   });

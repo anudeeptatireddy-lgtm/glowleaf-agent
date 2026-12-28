@@ -28,12 +28,31 @@ function sendClarification(
   return [{ type: "SEND_TEMPLATE", template }, { type: "SET_PHASE", phase: "CLARIFYING" }];
 }
 
+/** 7.6: closed for silence, price or an unclear reply, and still inside the late window. */
+function canReopen(inv: InvitationState): boolean {
+  if (inv.phase !== "DECLINED" && inv.phase !== "NO_RESPONSE") return false;
+  const reason = (inv.declineReason ?? "").toLowerCase();
+  return !inv.lateWindowClosed && (inv.phase === "NO_RESPONSE" || ["price", "unclear", "no_response"].includes(reason));
+}
+
+/**
+ * The policy table, plus what a reopening reply needs: an invitation that is answered again is awaiting the
+ * creator again. Left closed, the answer, the holding note and the manager's later decision would all be blocked.
+ */
+export function decide(inv: InvitationState, reading: Reading, budgets: Budgets = DEFAULT_BUDGETS): Action[] {
+  const actions = applyRules(inv, reading, budgets);
+  if (!canReopen(inv) || !reading.senderVerified || reading.sourceKind !== "human" || reading.signals.has("OPT_OUT")) return actions;
+  const speaks = actions.some((a) => a.type === "SEND_TEMPLATE" || a.type === "APPEND_HOLD_CLAUSE" || a.type === "OPEN_ESCALATION");
+  if (!speaks || actions.some((a) => a.type === "SET_PHASE" || a.type === "CLOSE")) return actions;
+  return [{ type: "SET_PHASE", phase: inv.countersSent > 0 ? "COUNTERED" : "OFFERED" }, ...actions];
+}
+
 /**
  * Pure policy function (PRD 7.3): `decide(invitation, reading) -> actions`.
  * Rules are evaluated top to bottom; the function returns at the first one
  * that fires. No I/O, no randomness, no wall-clock reads.
  */
-export function decide(inv: InvitationState, reading: Reading, budgets: Budgets = DEFAULT_BUDGETS): Action[] {
+function applyRules(inv: InvitationState, reading: Reading, budgets: Budgets): Action[] {
   // R13 first, ahead of its numbered position: "only human mail drives deal
   // logic" (8.1 step 2). A non-human message must never reach any rule that
   // changes deal state, however its (necessarily bogus) fee stance reads.
@@ -84,9 +103,7 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
   // A creator who declined, opted out or was dropped is never written to again, and after a price or unclear
   // close "no worries, thanks" is not a new negotiation.
   if (inv.phase === "DECLINED" || inv.phase === "NO_RESPONSE") {
-    const reason = (inv.declineReason ?? "").toLowerCase();
-    const reopenable = !inv.lateWindowClosed && (inv.phase === "NO_RESPONSE" || ["price", "unclear", "no_response"].includes(reason));
-    if (!reopenable || (inv.phase === "DECLINED" && reading.feeStance === "NO_FEE_POSITION" && !reading.signals.has("QUESTION"))) {
+    if (!canReopen(inv) || (inv.phase === "DECLINED" && reading.feeStance === "NO_FEE_POSITION" && !reading.signals.has("QUESTION"))) {
       return [{ type: "RECORD_ONLY" }];
     }
   }

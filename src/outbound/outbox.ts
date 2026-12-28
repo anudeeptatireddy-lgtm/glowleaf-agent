@@ -86,7 +86,9 @@ const BUDGET_COLUMN: Record<string, string> = {
  * (wrongly) block the one send the budget was meant to allow.
  */
 async function bumpBudgetCounterAndOutboundCount(client: NeonLike, inviteId: string | null, kind: string, sentAt: string): Promise<void> {
-  if (!inviteId) return;
+  // PRD 7.2: "Escalation and report emails to the manager do not count against the six", and they must not
+  // restart the creator's reminder clock either.
+  if (!inviteId || recipientTypeFor(kind) !== "creator") return;
   const field = budgetFieldFor(kind);
   const column = BUDGET_COLUMN[field];
   const setClause = column ? `${column} = ${column} + 1, ` : "";

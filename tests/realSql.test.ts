@@ -1,0 +1,144 @@
+// The other suites use a stand-in database that recognises query text, so it cannot catch a query Postgres would
+// reject. This one runs the whole agent against a real Postgres engine (in-process) with the real migrations.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { ingestRun } from "../src/ingest/ingestRun.js";
+import { runPipelineTick } from "../src/sched/pipelineTick.js";
+import { tick as acquireTick } from "../src/sched/tick.js";
+import { WORK_IN_FLIGHT_SQL } from "../src/sched/quiet.js";
+import { SimMail } from "../src/mail/sim.js";
+import { SimClock } from "../src/clock.js";
+import { ImapSmtpTransport } from "../src/mail/imapSmtp.js";
+import { cfg } from "./harness/edgeKit.js";
+import { buildXlsx, CREATORS_HEADER, INVITATIONS_HEADER } from "./harness/workbookBuilder.js";
+
+async function realDatabase() {
+  const pg = new PGlite();
+  for (const file of readdirSync("migrations").filter((f) => f.endsWith(".sql")).sort()) {
+    await pg.exec(readFileSync(`migrations/${file}`, "utf8"));
+  }
+  const failures: string[] = [];
+  const query = async (text: string, params: unknown[] = []) => {
+    try {
+      return (await pg.query(text, params as any[])).rows as any[];
+    } catch (err) {
+      // The pipeline deliberately swallows some errors, so keep our own record of every rejected statement.
+      failures.push(`${(err as Error).message} :: ${text.replace(/\s+/g, " ").slice(0, 160)}`);
+      throw err;
+    }
+  };
+  const client = Object.assign(query, {
+    transaction: async (build: (txn: (t: string, p: unknown[]) => any) => any[]) => {
+      const statements = build((text, params) => ({ text, params }));
+      for (const s of statements) await query(s.text, s.params);
+    },
+  });
+  return { client: client as any, failures };
+}
+
+const config = { minLeadDays: 2, feeHardMax: 500000, maxToStdRatio: 3, maxInvitations: 50, mailUser: "agent@glowleaf.example" };
+
+describe("the whole agent on real Postgres", () => {
+  it("upload, offers, replies, manager commands, summary, update and STOP run without one rejected query", async () => {
+    const { client, failures } = await realDatabase();
+    const mail = new SimMail();
+    const clock = new SimClock(new Date("2026-12-01T00:00:00Z"));
+    const run = () => runPipelineTick({ client, transport: mail, clock, config: { ...cfg, trustRoster: true } });
+
+    const people = ["asha", "bela", "chet", "dev"];
+    const roster = buildXlsx({
+      Creators: [CREATORS_HEADER, ...people.map((n, i) => [`C${i}`, n, `${n}@example.com`, "beauty", 8000, 12000])],
+      Invitations: [INVITATIONS_HEADER, ...people.map((_, i) => [`INV-${i}`, `C${i}`, "Launch", "1 reel", "2026-12-20", "manager@example.com"])],
+    });
+    const upload = await ingestRun({ client, fileBuffer: roster, uploader: "boss@glowleaf.com", now: clock.now(), config });
+    expect(upload.kind).toBe("ACCEPTED");
+    await run();
+    expect(mail.sent.filter((m) => /Launch/.test(m.subject))).toHaveLength(4);
+
+    let n = 0;
+    const creator = (name: string, text: string) => {
+      const last = mail.sent.filter((m) => m.to === `${name}@example.com`).at(-1)!;
+      mail.deliver({ messageId: `<c${++n}@x>`, inReplyTo: last.messageId, from: `${name}@example.com`, to: "agent@glowleaf.example", subject: `Re: ${last.subject}`, bodyText: text, headers: {}, attachments: [] } as any);
+    };
+    const manager = (text: string) => {
+      const brief = mail.sent.find((m) => /^ESCALATION/.test(m.subject))!;
+      mail.deliver({ messageId: `<m${++n}@x>`, inReplyTo: brief.messageId, references: brief.messageId, from: "manager@example.com", to: "agent@glowleaf.example", subject: `Re: ${brief.subject}`, bodyText: text, headers: {}, attachments: [] } as any);
+    };
+    const invitation = async (i: number) => (await client("SELECT * FROM invitations WHERE invite_id = $1", [`INV-${i}`]))[0];
+
+    creator("asha", "Yes, 8000 works");
+    creator("bela", "I'd need 18000 for this");
+    creator("chet", "Can you do exclusivity for 3 months?");
+    creator("dev", "When is the deadline?");
+    await run();
+    expect((await invitation(0)).phase).toBe("CONFIRMED");
+    expect((await invitation(1)).phase).toBe("COUNTERED");
+    expect((await invitation(2)).escalation_open).toBe(true);
+
+    creator("bela", "Then 16000 at least");
+    creator("dev", "What are the deliverables again?");
+    await run();
+    expect((await invitation(1)).phase).toBe("DECLINED");
+    expect((await invitation(1)).close_at).toBeTruthy();
+
+    manager("PROCEED"); // nothing agreed yet
+    await run();
+    manager("DECLINE_EXTRA");
+    await run();
+    expect((await invitation(2)).escalation_open).toBe(false);
+    // the manager's brief and notes are not the creator's emails: offer, holding note, "offer stands"
+    expect((await invitation(2)).outbound_count).toBe(3);
+
+    clock.advanceMinutes(61);
+    await run(); // reminders
+    clock.advanceMinutes(65);
+    await run(); // deadline: close and summarise
+    expect(mail.sent.filter((m) => m.subject === "Creator outreach summary" && m.to === "manager@example.com")).toHaveLength(1);
+
+    creator("chet", "Yes, 8000 works");
+    await run();
+    expect((await invitation(2)).phase).toBe("CONFIRMED");
+    expect(mail.sent.filter((m) => m.subject === "Creator outreach update" && m.to === "manager@example.com")).toHaveLength(1);
+
+    // a second run, halted by its manager
+    const second = buildXlsx({
+      Creators: [CREATORS_HEADER, ["C9", "eli", "eli@example.com", "beauty", 8000, 12000]],
+      Invitations: [INVITATIONS_HEADER, ["INV-9", "C9", "Spring", "1 reel", "2026-12-20", "manager@example.com"]],
+    });
+    await ingestRun({ client, fileBuffer: second, uploader: "boss@glowleaf.com", now: clock.now(), config });
+    mail.deliver({ messageId: "<stop@x>", from: "manager@example.com", to: "agent@glowleaf.example", subject: "halt", bodyText: "STOP", headers: {}, attachments: [] } as any);
+    await run();
+    expect((await client("SELECT status FROM runs WHERE status = 'HALTED'")).length).toBe(1);
+
+    // the only email held back is the offer in the run that was just stopped
+    expect((await client("SELECT kind, invite_id FROM outbox WHERE status IN ('BLOCKED','FAILED')")).map((r: any) => `${r.invite_id}:${r.kind}`)).toEqual(["INV-9:T01"]);
+    expect(await client("SELECT reason FROM escalations WHERE reason = 'AGENT_ERROR'")).toEqual([]);
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  it("the scheduler's own queries and the mail poller's queries are valid SQL", async () => {
+    const { client, failures } = await realDatabase();
+    const locked = await acquireTick({ clock: new SimClock(new Date("2026-12-01T00:00:00Z")), db: { query: client } });
+    expect(locked.lockAcquired).toBe(true);
+    expect(await client(WORK_IN_FLIGHT_SQL)).toEqual([]);
+
+    const transport = new ImapSmtpTransport(client, { imapHost: "x", smtpHost: "x", user: "agent@glowleaf.example", appPassword: "x", commandFrom: ["boss@glowleaf.com"] });
+    const t = transport as any;
+    await t.saveCursor("INBOX", 1, 10);
+    await t.saveCursor("INBOX", 1, 11);
+    expect((await t.getCursor("INBOX")).lastUid).toBe(11);
+    expect(await t.commandSenders()).toEqual(["boss@glowleaf.com"]);
+    const imap = {
+      getMailboxLock: async () => ({ release() {} }),
+      search: async () => [1],
+      async *fetch() {
+        yield { uid: 1, envelope: { messageId: "<a@x>" }, source: Buffer.from("Message-ID: <a@x>\r\nFrom: a@x.com\r\nSubject: s\r\n\r\nhi\r\n") };
+      },
+    };
+    expect(await t.sweepFolder(imap, "INBOX", new Set(), undefined, 5, 0)).toHaveLength(1);
+    expect(t.sweepLog.join()).not.toMatch(/error/);
+    expect(failures).toEqual([]);
+  }, 60_000);
+});

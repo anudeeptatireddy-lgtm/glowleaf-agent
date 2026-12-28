@@ -110,7 +110,7 @@ describe("hostile and malformed content", () => {
     const inv = addInvitation(w);
     reply(w, inv, "STOP");
     await settle(w);
-    expect(w.db.runs[0].status).toBe("ACTIVE");
+    expect(w.db.runs[0].status).not.toBe("HALTED");
   });
 
   it("a creator typing PROCEED / HANDLE / DROP is not a manager command", async () => {
@@ -120,7 +120,7 @@ describe("hostile and malformed content", () => {
     await settle(w);
     reply(w, inv, "HANDLE");
     await settle(w);
-    expect(w.db.runs[0].status).toBe("ACTIVE");
+    expect(w.db.runs[0].status).not.toBe("HALTED");
     expect(inv0(w).phase).not.toBe("CONFIRMED");
   });
 

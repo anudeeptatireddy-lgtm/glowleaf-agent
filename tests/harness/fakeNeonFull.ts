@@ -121,6 +121,21 @@ export class FakeNeonFull {
       });
       return [{ id: this.messages.length }];
     }
+    if (t.startsWith("SELECT phase, escalation_open FROM invitations WHERE run_id")) {
+      return this.invitations.filter((i) => i.run_id === params[0]).map((i) => ({ phase: i.phase, escalation_open: i.escalation_open }));
+    }
+    if (t.startsWith("UPDATE invitations SET flags_json = flags_json ||")) {
+      const [inviteId, json] = params as [string, string];
+      const row = this.invitations.find((i) => i.invite_id === inviteId);
+      if (row) row.flags_json = { ...row.flags_json, ...JSON.parse(json) };
+      return [];
+    }
+    if (t.startsWith("SELECT i.invite_id, i.phase, i.locked_fee, i.escalation_open, i.manager_email, i.flags_json")) {
+      return this.invitations
+        .filter((i) => this.runs.find((r) => r.run_id === i.run_id)?.status === "SUMMARISED")
+        .sort((a, b) => a.run_id.localeCompare(b.run_id) || a.invite_id.localeCompare(b.invite_id))
+        .map((i) => ({ ...i, uploader: this.runs.find((r) => r.run_id === i.run_id)!.uploader }));
+    }
     if (t.startsWith("SELECT 1 FROM outbox WHERE idempotency_key")) {
       return this.outbox.some((o) => o.idempotency_key === params[0]) ? [{ "?column?": 1 }] : [];
     }
@@ -362,10 +377,12 @@ export class FakeNeonFull {
       );
       return found ? [{ "?column?": 1 }] : [];
     }
-    if (t.startsWith("INSERT INTO outbox") && t.includes("'summary'")) {
+    if (t.startsWith("INSERT INTO outbox") && (t.includes("'summary'") || t.includes("'update'"))) {
       const [to, body, idempotencyKey] = params as any[];
       if (this.outbox.some((o) => o.idempotency_key === idempotencyKey)) return [];
-      const row = { id: this.nextOutboxId++, invite_id: null, kind: "summary", to, subject: "Creator outreach summary", body, idempotency_key: idempotencyKey, status: "PENDING", attempts: 0 };
+      const kind = t.includes("'update'") ? "update" : "summary";
+      const subject = kind === "update" ? "Creator outreach update" : "Creator outreach summary";
+      const row = { id: this.nextOutboxId++, invite_id: null, kind, to, subject, body, idempotency_key: idempotencyKey, status: "PENDING", attempts: 0 };
       this.outbox.push(row);
       return [{ id: row.id }];
     }

@@ -13,14 +13,14 @@ import { matchThread } from "../pipeline/threadMatch.js";
 import { processMessage } from "../pipeline/processMessage.js";
 import { applyActions } from "../pipeline/applyActions.js";
 import { dueTimer, hardSlaDue, withinLateReplyWindow, type TimerConfig } from "./timers.js";
-import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff, withAck, isTemplateWord } from "../outbound/templates.js";
+import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff, withAck, isTemplateWord, budgetFieldFor } from "../outbound/templates.js";
 import { ACK_TEMPLATES, type AckResolver } from "../reading/ack.js";
 import { renderEscalationBody, escalationSubject } from "../report/escalation.js";
 import { parseManagerCommand } from "../pipeline/managerCommands.js";
 import { verifyManagerCommandSender } from "../pipeline/verify.js";
-import { COMMAND_HELP_TEXT, NOTHING_TO_LOCK_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
+import { COMMAND_HELP_TEXT, CONFIRMED_CHANGE_TEXT, NOTHING_TO_LOCK_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
 import { enqueueOutbox, flushOutboxOnce } from "../outbound/outbox.js";
-import { renderSummaryBody, type SummaryLine, type PublicStatus } from "../report/summary.js";
+import { renderSummaryBody, renderUpdateBody, type SummaryLine, type PublicStatus } from "../report/summary.js";
 import { DEFAULT_BUDGETS, type InvitationState, type Phase, type TemplateId } from "../policy/types.js";
 import type { GuardContext, InvitationSnapshot } from "../outbound/guard.js";
 import type { ModelReading } from "../pipeline/reconcile.js";
@@ -275,7 +275,14 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     const r = renderT10({ ...base, offer: String(offerOnTable(inv)), confirmed: inv.phase === "CONFIRMED" } as any);
     await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10` });
   } else if (cmd === "PROCEED") {
-    if (inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
+    const changingDeal = esc.reason === "DISPUTE" || esc.reason === "FEE_CHANGE_AFTER_CONFIRM";
+    if (inv.phase === "CONFIRMED" && !changingDeal) {
+      // The fee is already locked: PROCEED approves what they asked about, and the team follows up.
+      await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
+      await close("PROCEED");
+      const r = renderT09({ ...base, fee: String(inv.locked_fee) } as any);
+      await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
+    } else if (inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
       await client(
         `UPDATE invitations SET phase = 'CONFIRMED', locked_fee = pending_fee, pending_fee = NULL, escalation_open = false WHERE invite_id = $1`,
         [inv.invite_id],
@@ -291,7 +298,7 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
         kind: "M7",
         to: mail.from,
         subject: `Re: ${escalationSubject(esc.invite_id, false)}`,
-        body: NOTHING_TO_LOCK_TEXT,
+        body: inv.phase === "CONFIRMED" ? CONFIRMED_CHANGE_TEXT : NOTHING_TO_LOCK_TEXT,
         idempotencyKey: `${mail.messageId}:NOTHING_TO_LOCK`,
       });
     }
@@ -577,7 +584,9 @@ export async function processInbound(
         to: invRow.creator_email,
         subject: rendered.subject,
         body: rendered.body,
-        idempotencyKey: `${match.inviteId}:${instr.template}:${n}`,
+        // A budgeted template goes once per allowance. The others answer this message, so a later question of
+        // the same kind is not swallowed as a duplicate of the first.
+        idempotencyKey: budgetFieldFor(instr.template) === "none" ? `${match.inviteId}:${instr.template}:${mail.messageId}` : `${match.inviteId}:${instr.template}:${n}`,
       });
     }
 
@@ -780,13 +789,68 @@ function publicStatusFor(row: any): PublicStatus {
   return "NO_RESPONSE";
 }
 
-/** Step 7: once the hard SLA is reached, close anything still awaiting, then send the summary once. */
+function summaryLineFor(row: any): SummaryLine {
+  return { inviteId: row.invite_id, status: publicStatusFor(row), fee: row.escalation_open ? null : row.phase === "CONFIRMED" ? row.locked_fee : null };
+}
+
+/** What the manager was last told about this invitation, so a later change can be noticed. */
+async function rememberReported(client: NeonLike, line: SummaryLine): Promise<void> {
+  await client(`UPDATE invitations SET flags_json = flags_json || $2::jsonb WHERE invite_id = $1`, [
+    line.inviteId,
+    JSON.stringify({ reported: `${line.status}|${line.fee ?? "-"}` }),
+  ]);
+}
+
+/** Who hears about a run's lines: each manager about their own invitations, the uploader about all of them. */
+function reportRecipients(rows: any[], lines: SummaryLine[], uploader: string): { to: string; lines: SummaryLine[] }[] {
+  const managerOf = (r: Record<string, any>) => String(r.manager_email ?? "").trim().toLowerCase();
+  const own = String(uploader).trim().toLowerCase();
+  const managers = [...new Set(rows.map(managerOf).filter(Boolean))].filter((m) => m !== own);
+  return [...managers.map((m) => ({ to: m, lines: lines.filter((_, i) => managerOf(rows[i]) === m) })), { to: String(uploader), lines }];
+}
+
+/** M4: a summary already sent is never edited; lines that changed since (a late reply, a manager decision) go out as an update. */
+export async function sendSummaryUpdates(client: NeonLike, now: Date): Promise<number> {
+  const rows = await client(
+    `SELECT i.invite_id, i.phase, i.locked_fee, i.escalation_open, i.manager_email, i.flags_json, r.run_id, r.uploader
+       FROM invitations i JOIN runs r ON r.run_id = i.run_id
+      WHERE r.status = 'SUMMARISED' ORDER BY r.run_id, i.invite_id`,
+    [],
+  );
+  const changed = rows.filter((r) => {
+    const reported = r.flags_json?.reported;
+    const line = summaryLineFor(r);
+    return reported !== undefined && reported !== `${line.status}|${line.fee ?? "-"}`;
+  });
+  for (const runId of new Set(changed.map((r) => r.run_id))) {
+    const mine = changed.filter((r) => r.run_id === runId);
+    const lines = mine.map(summaryLineFor);
+    for (const mail of reportRecipients(mine, lines, mine[0].uploader)) {
+      await client(
+        `INSERT INTO outbox (invite_id, kind, "to", subject, body, idempotency_key, status)
+         VALUES (NULL, 'update', $1, 'Creator outreach update', $2, $3, 'PENDING')
+         ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+        [mail.to, renderUpdateBody(mail.lines), `${runId}:UPDATE:${now.toISOString()}:${mail.to}`],
+      );
+    }
+    for (const line of lines) await rememberReported(client, line);
+  }
+  return changed.length;
+}
+
+/** Step 7: once the run is complete or the hard SLA is reached, close anything still awaiting, then send the summary once. */
 export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<TimerConfig, "slaMin">): Promise<boolean> {
   const runs = await client(`SELECT * FROM runs WHERE status = 'ACTIVE' AND first_send_at IS NOT NULL`, []);
   let sent = false;
 
   for (const run of runs) {
-    if (!hardSlaDue(new Date(run.first_send_at), now, cfg)) continue;
+    // PRD 4.7: "if the run is complete or the SLA is reached". Complete means everyone has a final answer;
+    // an open escalation is still waiting for the manager, so it takes the deadline.
+    if (!hardSlaDue(new Date(run.first_send_at), now, cfg)) {
+      const states = await client(`SELECT phase, escalation_open FROM invitations WHERE run_id = $1`, [run.run_id]);
+      const complete = states.length > 0 && states.every((s) => !s.escalation_open && ["CONFIRMED", "DECLINED", "NO_RESPONSE"].includes(s.phase));
+      if (!complete) continue;
+    }
 
     await client(
       `UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2
@@ -797,25 +861,17 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
     const invRows = await client(`SELECT invite_id, phase, locked_fee, escalation_open, manager_email FROM invitations WHERE run_id = $1 ORDER BY invite_id`, [
       run.run_id,
     ]);
-    const lines: SummaryLine[] = invRows.map((r) => ({
-      inviteId: r.invite_id,
-      status: publicStatusFor(r),
-      fee: r.escalation_open ? null : r.phase === "CONFIRMED" ? r.locked_fee : null,
-    }));
+    const lines: SummaryLine[] = invRows.map(summaryLineFor);
+
     // The summary is the manager's mail (PRD 5.2: "The manager receives ... M3 Summary"), so each manager named in the
     // roster gets one, listing only the invitations they manage (one manager's creators and fees are not another's
-    // business). The uploader keeps the full run record, as before. A roster naming no manager reaches only the uploader.
-    const managerOf = (r: Record<string, any>) => String(r.manager_email ?? "").trim().toLowerCase();
-    const uploader = String(run.uploader).trim().toLowerCase();
-    const managers = [...new Set(invRows.map(managerOf).filter(Boolean))].filter((m) => m !== uploader);
-    const mails = [
-      ...managers.map((m) => ({
-        to: m,
-        key: `${run.run_id}:SUMMARY:${m}`,
-        body: renderSummaryBody(lines.filter((_, i) => managerOf(invRows[i]) === m)),
-      })),
-      { to: String(run.uploader), key: `${run.run_id}:SUMMARY`, body: renderSummaryBody(lines) },
-    ];
+    // business). The uploader keeps the full run record, as before.
+    const mails = reportRecipients(invRows, lines, run.uploader).map((mail) => ({
+      to: mail.to,
+      // Managers are keyed by address; the uploader's full copy keeps the plain per-run key.
+      key: mail.to === String(run.uploader) ? `${run.run_id}:SUMMARY` : `${run.run_id}:SUMMARY:${mail.to}`,
+      body: renderSummaryBody(mail.lines),
+    }));
 
     let queued = false;
     for (const mail of mails) {
@@ -828,6 +884,7 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
       if (inserted.length > 0) queued = true;
     }
     if (queued) {
+      for (const line of lines) await rememberReported(client, line);
       await client(`UPDATE runs SET status = 'SUMMARISED', summary_sent_at = $2 WHERE run_id = $1`, [run.run_id, now.toISOString()]);
       sent = true;
     }
@@ -889,6 +946,7 @@ export async function runPipelineTick(params: {
   const caughtUp = imapHealthy && !deferred && !transport.behind;
   const { reminders, closes } = await fireDueTimers(client, now, config, caughtUp);
   const summarySent = await maybeSendSummary(client, now, config.timers);
+  await sendSummaryUpdates(client, now);
   await runWatchdog(client, now, config.operatorEmail);
   await checkEscalationAccounting(client, now, config.operatorEmail);
 
@@ -916,7 +974,7 @@ export async function runPipelineTick(params: {
   };
 }
 
-async function buildGuardContext(client: NeonLike, row: { invite_id: string | null; kind: string; idempotency_key?: string }, now: Date, config: PipelineTickConfig): Promise<GuardContext> {
+async function buildGuardContext(client: NeonLike, row: { invite_id: string | null; kind: string; to?: string; idempotency_key?: string }, now: Date, config: PipelineTickConfig): Promise<GuardContext> {
   let invitation: InvitationSnapshot | undefined;
   let runHalted = false;
   let isHandledEscalation = false;
@@ -982,10 +1040,12 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
   // Sandbox mode only: "dry" must stay dry, so it never gains recipients from a roster.
   // The run-level summary has no single invitation to read its recipient from, so its run's own managers count.
   let runManagers: string[] = [];
-  if (config.trustRoster && config.sendMode === "sandbox" && !row.invite_id && row.kind === "summary" && row.idempotency_key) {
+  if (config.trustRoster && config.sendMode === "sandbox" && !row.invite_id && (row.kind === "summary" || row.kind === "update") && row.idempotency_key) {
     const runId = row.idempotency_key.split(":")[0];
     runManagers = (await client(`SELECT manager_email FROM invitations WHERE run_id = $1`, [runId])).map((r) => String(r.manager_email ?? "")).filter(Boolean);
   }
+  // A STOP confirmation goes back to the person who sent the STOP, who was checked to be allowed to send it.
+  if (config.trustRoster && config.sendMode === "sandbox" && !row.invite_id && row.kind === "halt" && row.to) runManagers = [row.to];
   const rosterAllowed = config.trustRoster && config.sendMode === "sandbox"
     ? [invitation?.creatorEmail, invitation?.managerEmail, ...runManagers, ...config.uploaders, config.operatorEmail].filter((e): e is string => Boolean(e))
     : [];

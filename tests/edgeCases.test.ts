@@ -9,7 +9,7 @@ const cfg: PipelineTickConfig = {
   timers: { remindMin: 60, closeMin: 105, hardCloseMin: 115, slaMin: 120, lateReplyHours: 24 },
   outboundCap: 6,
   sendMode: "sandbox",
-  sandboxAllowlist: ["example.com"],
+  sandboxAllowlist: ["example.com", "glowleaf.com"],
   operatorEmail: "operator@glowleaf.example",
   globalHalt: false,
   sendQuotaStop: 450,

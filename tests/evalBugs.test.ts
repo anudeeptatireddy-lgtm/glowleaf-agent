@@ -1,7 +1,7 @@
 // Bugs a reviewer found by walking the live evaluation path (28 Dec 2026). Each test is the sequence that broke.
 
 import { describe, expect, it } from "vitest";
-import { addInvitation, blocked, outboxOf, reply, sentTo, tick, world, type World } from "./harness/edgeKit.js";
+import { addInvitation, blocked, cfg, outboxOf, reply, sentTo, tick, world, type World } from "./harness/edgeKit.js";
 import { SimMail } from "../src/mail/sim.js";
 import { FakeNeonDb } from "./harness/fakeNeon.js";
 import { ingestRun } from "../src/ingest/ingestRun.js";
@@ -288,5 +288,95 @@ describe("re-uploading a roster with one new row while the run is open", () => {
     const again = await ingestRun({ client: db.client, fileBuffer: file([["INV-001", "C001"], ["INV-002", "C002"]]), uploader: "a@x.com", now, config });
     expect(again.kind).toBe("ACCEPTED");
     if (again.kind === "ACCEPTED") expect(again.acceptedInviteIds).toEqual(["INV-002"]);
+  });
+});
+
+function managerSays(w: World, inv: any, text: string, id: string) {
+  const m2 = w.mail.sent.find((m) => /^ESCALATION/.test(m.subject) && m.subject.includes(inv.invite_id))!;
+  w.mail.deliver({
+    messageId: id, inReplyTo: m2.messageId, references: m2.messageId, from: inv.manager_email, to: "agent@glowleaf.example",
+    subject: `Re: ESCALATION [${inv.invite_id}]`, bodyText: text, headers: {}, attachments: [],
+  } as any);
+}
+const reports = (w: World, subject: string, to: string) => w.mail.sent.filter((m) => m.subject === subject && m.to === to);
+
+describe("PROCEED on a confirmed deal", () => {
+  it("approves the follow-up and leaves it confirmed at the same fee", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    reply(w, inv, "Can I get an advance payment?");
+    await tick(w);
+    managerSays(w, inv, "PROCEED", "<p1@mgr>");
+    await tick(w);
+    expect(row(w, inv).escalation_open).toBe(false);
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+    expect(row(w, inv).locked_fee).toBe(8_000);
+    expect(outboxOf(w, inv.invite_id).find((o: any) => o.kind === "T09")?.status).toBe("SENT");
+  });
+});
+
+describe("the summary and what changes after it", () => {
+  it("goes out as soon as everyone has answered, without waiting two hours", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    expect(reports(w, "Creator outreach summary", inv.manager_email)).toHaveLength(1);
+  });
+
+  it("waits for the deadline while a manager decision is open", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "Can you do exclusivity for 3 months?");
+    await tick(w);
+    expect(reports(w, "Creator outreach summary", inv.manager_email)).toHaveLength(0);
+  });
+
+  it("sends an update when a line changes after the summary, once", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    w.clock.advanceMinutes(125);
+    await tick(w);
+    expect(reports(w, "Creator outreach summary", inv.manager_email)).toHaveLength(1);
+    reply(w, inv, "Sorry for the delay. Yes, 8000 works");
+    await tick(w);
+    await tick(w);
+    const updates = reports(w, "Creator outreach update", inv.manager_email);
+    expect(updates.map((m) => m.body)).toEqual([`${inv.invite_id} | CONFIRMED | 8000`]);
+    expect(blocked(w)).toHaveLength(0);
+  });
+});
+
+describe("a late question", () => {
+  it("is answered, because the invitation reopens", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "NO_RESPONSE", close_at: w.clock.now().toISOString() });
+    reply(w, inv, "When is the deadline?");
+    await tick(w);
+    expect(sentTo(w, inv.creator_email)).toHaveLength(1);
+    expect(row(w, inv).phase).toBe("OFFERED");
+    expect(blocked(w)).toHaveLength(0);
+  });
+});
+
+describe("two questions of the same kind", () => {
+  it("both get an answer", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "When is the deadline?");
+    await tick(w);
+    reply(w, inv, "What are the deliverables again?");
+    await tick(w);
+    expect(sentTo(w, inv.creator_email)).toHaveLength(2);
+  });
+});
+
+describe("a manager's STOP", () => {
+  it("is confirmed to them even when only the roster names them", async () => {
+    const w = world();
+    addInvitation(w, { manager_email: "boss@brand.example.org" });
+    w.mail.deliver({
+      messageId: "<s9@mgr>", from: "boss@brand.example.org", to: "agent@glowleaf.example", subject: "stop", bodyText: "STOP", headers: {}, attachments: [],
+    } as any);
+    await tick(w, { ...cfg, trustRoster: true });
+    expect(w.mail.sent.map((m) => m.to)).toContain("boss@brand.example.org");
   });
 });
