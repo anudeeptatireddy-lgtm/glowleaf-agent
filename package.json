@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4",
+    "@vercel/functions": "^2.2.13",
     "bad-words": "^4.1.5",
     "cheerio": "^1.2.0",
     "imapflow": "^1.0.164",

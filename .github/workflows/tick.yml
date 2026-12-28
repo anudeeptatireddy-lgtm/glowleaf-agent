@@ -55,7 +55,13 @@ jobs:
           # A scheduler that is being turned away (a sign-in redirect, a wrong secret, a crash) must not look
           # healthy: on 2026-12-14 every ping got a 302 for hours while this job stayed green. No 200 in a whole
           # run means the agent did not tick at all, so fail the run (GitHub emails the owner about a red run).
+          # One red run per 12 hours is an alert; one every 5 minutes is noise that hides it.
           if [ $ok -eq 0 ]; then
-            echo "::error::No ping got a 200 in this run: the agent did not tick. Check /api/tick, the secret, and Vercel protection."
-            exit 1
+            since=$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            reported=$(gh run list --repo "${{ github.repository }}" --workflow tick.yml --status failure --created ">=$since" --limit 1 --json databaseId -q length)
+            if [ "$reported" = "0" ]; then
+              echo "::error::No ping got a 200 in this run: the agent did not tick. Read the ping lines above (database quota, secret, Vercel protection)."
+              exit 1
+            fi
+            echo "::warning::Still not ticking; already reported as a failed run in the last 12 hours."
           fi

@@ -38,6 +38,48 @@ const DEFAULT_ALL_MAIL_FOLDER = "[Gmail]/All Mail";
 const SWEEP_DAYS = 2;
 /** At most this many recovered messages per tick, so a sweep can never flood a tick. */
 const SWEEP_MAX = 25;
+/** At most this many new INBOX messages are downloaded per tick, so a backlog (an outage, a busy mailbox) is worked
+ * through over several ticks instead of one that outlives the function's time limit and never moves the cursor. */
+export const INBOX_BATCH = 40;
+/** mail_cursor row remembering when this database first saw the mailbox; its last_uid column holds epoch ms. */
+const STARTED_KEY = "__started__";
+/** Subjects that can carry work for the agent: every creator mail, escalation and report it sends names one of these. */
+export const WAKE_SUBJECT = /glowleaf|escalation|\[inv|validation report/i;
+
+/** Where the mailbox stood: the next UID INBOX and Sent will hand out. */
+export interface MailboxMark {
+  inboxNext: number;
+  sentNext: number;
+}
+
+/**
+ * A look at the mailbox that needs no database. `news` is true when, since
+ * `since`, something was sent (an upload's first offers go out through Sent)
+ * or a message arrived whose subject could belong to the agent.
+ */
+export async function lookAtMailbox(cfg: ImapSmtpConfig, since?: MailboxMark): Promise<{ mark: MailboxMark; news: boolean }> {
+  const imap = new ImapFlow({ host: cfg.imapHost, port: 993, secure: true, auth: { user: cfg.user, pass: cfg.appPassword }, logger: false });
+  await imap.connect();
+  try {
+    const sent = await imap.status(cfg.sentFolder ?? DEFAULT_SENT_FOLDER, { uidNext: true });
+    const inbox = await imap.status("INBOX", { uidNext: true });
+    const mark: MailboxMark = { inboxNext: Number(inbox.uidNext), sentNext: Number(sent.uidNext) };
+    if (!since) return { mark, news: true };
+    if (mark.sentNext !== since.sentNext) return { mark, news: true };
+    if (mark.inboxNext <= since.inboxNext) return { mark, news: false };
+    const lock = await imap.getMailboxLock("INBOX");
+    try {
+      for await (const m of imap.fetch(`${since.inboxNext}:*`, { envelope: true, uid: true }, { uid: true })) {
+        if (m.uid >= since.inboxNext && WAKE_SUBJECT.test(m.envelope?.subject ?? "")) return { mark, news: true };
+      }
+    } finally {
+      lock.release();
+    }
+    return { mark, news: false };
+  } finally {
+    await imap.logout();
+  }
+}
 const DEFAULT_TRUSTED_AUTHSERV_ID = "mx.google.com";
 
 /**
@@ -215,6 +257,8 @@ export class ImapSmtpTransport implements Transport {
   private pendingUidvalidity: number | null = null;
   /** One short line per swept folder from the last fetchNew(); surfaced in the tick result. */
   sweepLog: string[] = [];
+  /** True when the last fetchNew() left INBOX messages for the next tick. */
+  behind = false;
 
   constructor(private client: NeonLike, private cfg: ImapSmtpConfig) {
     this.smtp = nodemailer.createTransport({
@@ -249,14 +293,24 @@ export class ImapSmtpTransport implements Transport {
     });
     await imap.connect();
     this.sweepLog = [];
+    this.behind = false;
     const results: InboundMail[] = [];
     try {
       const lock = await imap.getMailboxLock("INBOX");
       try {
-        const status = imap.mailbox as { uidValidity: bigint };
+        const status = imap.mailbox as { uidValidity: bigint; uidNext?: number };
         const uidvalidity = Number(status.uidValidity);
         this.pendingUidvalidity = uidvalidity;
         let { uidvalidity: storedUidvalidity, lastUid } = await this.getCursor("INBOX");
+
+        // A database that has never seen this mailbox starts from now. There is
+        // nothing earlier it could act on, and reading a whole personal inbox
+        // would take longer than a tick is allowed to run.
+        if (storedUidvalidity === null && lastUid === 0 && status.uidNext) {
+          await this.saveCursor(STARTED_KEY, 0, Date.now());
+          await this.saveCursor("INBOX", uidvalidity, status.uidNext - 1);
+          return results;
+        }
 
         // A UIDVALIDITY change invalidates every stored UID (6, mail_cursor):
         // reset and rely on Message-ID dedupe (already unique in `messages`)
@@ -265,12 +319,22 @@ export class ImapSmtpTransport implements Transport {
           lastUid = 0;
         }
 
+        // The third argument is what makes the range UIDs. Without it IMAP reads
+        // it as sequence numbers, and only the newest message ever came back.
         const range = lastUid > 0 ? `${lastUid + 1}:*` : "1:*";
+        const uids: number[] = [];
+        for await (const message of imap.fetch(range, { uid: true }, { uid: true })) {
+          if (message.uid > lastUid) uids.push(message.uid); // "n:*" can include the boundary itself
+        }
+        uids.sort((a, b) => a - b);
+        this.behind = uids.length > INBOX_BATCH;
 
-        for await (const message of imap.fetch(range, { envelope: true, source: true, uid: true })) {
-          if (message.uid <= lastUid) continue; // the range can include the boundary itself
-
-          results.push(await this.parseSource(message.source!, message.uid, message.uid));
+        if (uids.length > 0) {
+          for await (const message of imap.fetch(uids.slice(0, INBOX_BATCH), { source: true, uid: true }, { uid: true })) {
+            results.push(await this.parseSource(message.source!, message.uid, message.uid));
+          }
+          // confirmProcessed() moves the cursor up to each UID in turn, so they must be handled oldest first.
+          results.sort((a, b) => (a.cursorToken as number) - (b.cursorToken as number));
         }
 
         // The cursor is NOT advanced here. Advancing it now (before the
@@ -289,14 +353,16 @@ export class ImapSmtpTransport implements Transport {
       // Re-read the last couple of days and recover anything the database has
       // never seen. Best-effort: a sweep failure must never break the poll.
       const seen = new Set(results.map((r) => r.messageId));
+      const startedAt = (await this.getCursor(STARTED_KEY)).lastUid; // 0 for a database older than this marker
       for (const [folder, subjectFilter] of [
-        ["INBOX", undefined],
+        // While a backlog is being worked through, pull the agent's own threads out of it first.
+        ["INBOX", this.behind ? "[INV-" : undefined],
         [this.cfg.spamFolder ?? DEFAULT_SPAM_FOLDER, "[INV-"],
         [DEFAULT_ALL_MAIL_FOLDER, "[INV-"], // archived by a filter, or anywhere else the mailbox put it
       ] as const) {
         const budget = SWEEP_MAX - results.filter((r) => r.recoveredFrom).length;
         if (budget <= 0) break;
-        for (const mail of await this.sweepFolder(imap, folder, seen, subjectFilter, budget)) {
+        for (const mail of await this.sweepFolder(imap, folder, seen, subjectFilter, budget, startedAt)) {
           seen.add(mail.messageId);
           results.push(mail);
         }
@@ -355,6 +421,7 @@ export class ImapSmtpTransport implements Transport {
     alreadyFetched: Set<string>,
     subjectFilter: string | undefined,
     budget: number,
+    startedAt = 0,
   ): Promise<InboundMail[]> {
     const out: InboundMail[] = [];
     let lock: Awaited<ReturnType<ImapFlow["getMailboxLock"]>>;
@@ -370,14 +437,16 @@ export class ImapSmtpTransport implements Transport {
     let rejected = 0;
     let failure = "";
     try {
-      const query: Record<string, unknown> = { since: new Date(Date.now() - SWEEP_DAYS * 86_400_000) };
+      const query: Record<string, unknown> = { since: new Date(Math.max(Date.now() - SWEEP_DAYS * 86_400_000, startedAt)) };
       if (subjectFilter) query.subject = subjectFilter;
       const uids = await imap.search(query, { uid: true });
       listed = Array.isArray(uids) ? uids.length : 0;
       if (!Array.isArray(uids) || uids.length === 0) return out;
 
       const candidates: { uid: number; messageId: string }[] = [];
-      for await (const m of imap.fetch(uids, { envelope: true, uid: true }, { uid: true })) {
+      for await (const m of imap.fetch(uids, { envelope: true, internalDate: true, uid: true }, { uid: true })) {
+        // IMAP "since" is a whole day, so mail from earlier on the starting day is dropped here.
+        if (m.internalDate && new Date(m.internalDate).getTime() < startedAt) continue;
         const id = m.envelope?.messageId;
         if (id && !alreadyFetched.has(id)) candidates.push({ uid: m.uid, messageId: id });
       }
@@ -417,8 +486,9 @@ export class ImapSmtpTransport implements Transport {
 
   async confirmProcessed(token: unknown): Promise<void> {
     if (typeof token !== "number" || this.pendingUidvalidity === null) return;
-    const { lastUid } = await this.getCursor("INBOX");
-    if (token > lastUid) {
+    const { uidvalidity, lastUid } = await this.getCursor("INBOX");
+    // After a UIDVALIDITY change the stored UID belongs to the old numbering and must not outrank the new one.
+    if (token > lastUid || uidvalidity !== this.pendingUidvalidity) {
       await this.saveCursor("INBOX", this.pendingUidvalidity, token);
     }
   }

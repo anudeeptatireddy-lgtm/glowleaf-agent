@@ -408,8 +408,17 @@ document.querySelectorAll(".modal-backdrop").forEach((el) => {
   el.addEventListener("click", (e) => { if (e.target === el) el.classList.remove("show"); });
 });
 
+// Every refresh reads the database, which has a monthly compute allowance, so poll only while someone is looking.
+let lastActive = Date.now();
+["pointerdown", "keydown", "scroll", "focus"].forEach((type) =>
+  window.addEventListener(type, () => { lastActive = Date.now(); }, { passive: true }));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") { lastActive = Date.now(); refreshAll(); }
+});
 refreshAll();
-setInterval(refreshAll, 15000);
+setInterval(() => {
+  if (document.visibilityState === "visible" && Date.now() - lastActive < 15 * 60_000) refreshAll();
+}, 15000);
 </script>
 </body>
 </html>

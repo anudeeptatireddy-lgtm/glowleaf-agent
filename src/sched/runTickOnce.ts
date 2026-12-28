@@ -9,7 +9,8 @@ import { tick } from "./tick.js";
 import { runPipelineTick, type PipelineTickConfig } from "./pipelineTick.js";
 import { SystemClock } from "../clock.js";
 import { config } from "../config.js";
-import { ImapSmtpTransport } from "../mail/imapSmtp.js";
+import { ImapSmtpTransport, lookAtMailbox, type MailboxMark } from "../mail/imapSmtp.js";
+import { QuietGate, WORK_IN_FLIGHT_SQL, type Look } from "./quiet.js";
 import { buildChainFromConfig } from "../reading/buildChain.js";
 import { makeModelResolver } from "../reading/resolver.js";
 import { drainLlmDiagnostics } from "../reading/chain.js";
@@ -17,7 +18,18 @@ import { makeAckResolver } from "../reading/ack.js";
 import { quotaSnapshots, type QuotaSnapshot } from "../reading/quota.js";
 import { NeonReadingCache } from "../reading/cache.js";
 
-export async function runTickOnce(): Promise<Record<string, unknown>> {
+const gate = new QuietGate();
+
+/** `force` runs a full tick whatever the quiet gate says (an upload, the dashboard button). */
+export async function runTickOnce(opts: { force?: boolean } = {}): Promise<Record<string, unknown>> {
+  const mailConfigured =
+    config.mailBackend === "imap_smtp" && config.mailUser && config.mailAppPassword && config.imapHost && config.smtpHost;
+  const mailCfg = { imapHost: config.imapHost, smtpHost: config.smtpHost, user: config.mailUser, appPassword: config.mailAppPassword };
+  const look: Look = (since?: MailboxMark) => lookAtMailbox(mailCfg, since);
+
+  if (mailConfigured && !opts.force && (await gate.canSkip(look))) return { mode: "quiet" };
+  const mark = mailConfigured ? await gate.mark(look) : null;
+
   const neonClient = sql();
   const client = (text: string, params: unknown[] = []) => neonClient(text, params) as unknown as Promise<any[]>;
 
@@ -29,9 +41,6 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
       await fetch(url, { method: "GET" });
     },
   });
-
-  const mailConfigured =
-    config.mailBackend === "imap_smtp" && config.mailUser && config.mailAppPassword && config.imapHost && config.smtpHost;
 
   // Matches api/tick.ts's original behavior exactly: without a real mailbox
   // configured, a tick is lock+heartbeat only. It must NEVER fall back to a
@@ -51,12 +60,7 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   }
 
   async function runLocked(): Promise<Record<string, unknown>> {
-  const transport = new ImapSmtpTransport(client, {
-    imapHost: config.imapHost,
-    smtpHost: config.smtpHost,
-    user: config.mailUser,
-    appPassword: config.mailAppPassword,
-  });
+  const transport = new ImapSmtpTransport(client, mailCfg);
 
   const chain = buildChainFromConfig();
   const baseResolver = chain.length > 0 ? makeModelResolver(chain, new NeonReadingCache(client), config.llmTimeoutS * 1000) : undefined;
@@ -102,6 +106,10 @@ export async function runTickOnce(): Promise<Record<string, unknown>> {
   const quota = quotaSnapshots();
   if (llm.readings + llm.fallbacks > 0 || llm.errors) console.log("[tick] model:", JSON.stringify({ providers: llm.providers, readings: llm.readings, fallbacks: llm.fallbacks, errors: llm.errors }));
   if (quota.length > 0) llm.quota = quota; // remaining free requests/tokens and when they reset, as the provider reports them
+
+  // A mail backlog, or anything still waiting on a timer or a retry, keeps the ticker at full speed.
+  const busy = transport.behind || (await client(WORK_IN_FLIGHT_SQL).then((rows) => rows.length > 0, () => true));
+  gate.settle(mark, busy);
   return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", sendMode: config.sendMode, rosterTrusted: config.trustRoster && config.sendMode === "sandbox", ...result, llm };
   }
 }

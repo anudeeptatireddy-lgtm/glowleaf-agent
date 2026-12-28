@@ -8,7 +8,7 @@
       "maxDuration": 60
     },
     "api/dashboard/upload.ts": {
-      "maxDuration": 30
+      "maxDuration": 60
     }
   },
   "crons": [

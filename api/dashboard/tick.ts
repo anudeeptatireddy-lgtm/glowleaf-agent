@@ -10,7 +10,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
   try {
-    const result = await runTickOnce();
+    const result = await runTickOnce({ force: true });
     res.status(200).json(result);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });

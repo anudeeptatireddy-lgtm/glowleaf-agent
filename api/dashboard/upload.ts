@@ -1,4 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { waitUntil } from "@vercel/functions";
+import { runTickOnce } from "../../src/sched/runTickOnce.js";
 import { sql } from "../../src/store/db.js";
 import { ingestRun } from "../../src/ingest/ingestRun.js";
 import { config } from "../../src/config.js";
@@ -60,6 +62,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         mailUser: config.mailUser,
       },
     });
+    // Send the first offers (or the roster's error report) now instead of at the scheduler's next ping. It runs after
+    // the response, and anything it does not finish is picked up by the scheduler.
+    if (outcome.kind === "ACCEPTED" || outcome.kind === "BLOCKED") {
+      waitUntil(runTickOnce({ force: true }).catch((err) => console.error("[upload] first tick failed:", (err as Error).message)));
+    }
     res.status(200).json(outcome);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
