@@ -36,7 +36,9 @@ function supersedesParkedFee(inv: InvitationState, reading: Reading, actions: Ac
   if (inv.pendingFee === null || !reading.senderVerified || reading.sourceKind !== "human") return false;
   if (actions.some((a) => a.type === "PARK_PENDING_FEE")) return false; // the new figure replaces it
   // Fails safe: dropping a fee that still stood only means the manager is told there is nothing to lock.
-  return reading.feeStance === "PROPOSES_FEE" || reading.feeStance === "DECLINES" || (reading.feeStance === "NO_FEE_POSITION" && reading.disturbsAgreement === true);
+  if (reading.feeStance === "PROPOSES_FEE" || reading.feeStance === "DECLINES") return true;
+  const unresolved = !!reading.unclearKind && reading.unclearKind !== "sentiment_only" && reading.unclearKind !== "no_fee";
+  return reading.feeStance === "NO_FEE_POSITION" && (reading.disturbsAgreement === true || unresolved);
 }
 
 /** 7.6: closed for silence, price or an unclear reply, and still inside the late window. */

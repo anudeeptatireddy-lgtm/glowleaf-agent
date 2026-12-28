@@ -165,7 +165,8 @@ export interface CleanInput {
 
 export function cleanMessage(input: CleanInput): string {
   const raw = input.bodyHtml ? stripHtml(input.bodyHtml) : (input.bodyText ?? "");
-  let s = raw.normalize("NFC").replace(ZERO_WIDTH_OR_TAG, "").replace(CONTROL_CHARS, "");
+  // Phones type a curly apostrophe; every word list downstream ("can't", "I'm in") is written with the plain one.
+  let s = raw.normalize("NFC").replace(ZERO_WIDTH_OR_TAG, "").replace(CONTROL_CHARS, "").replace(/[\u2018\u2019\u02BC\u2032]/g, "'");
   s = stripQuotedReplies(s);
   s = stripSignature(s);
   s = s.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();

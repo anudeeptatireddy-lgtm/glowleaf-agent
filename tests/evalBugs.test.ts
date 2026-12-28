@@ -472,6 +472,14 @@ describe("a parked fee the creator has moved on from", () => {
     expect(row(w, inv).locked_fee).toBeNull();
   });
 
+  it("drops it when the model saw a counter that names no figure", () => {
+    const reading = reconcile({
+      cleanText: "I'd want double that", offerOnTable: 8_000, senderVerified: true, sourceKind: "human",
+      model: { feeStance: "PROPOSES_FEE", amountCandidateId: null, evidence: "double that", signals: [], uncoveredTopics: [], conditional: false, pricingStructure: "SINGLE_TOTAL" } as any,
+    });
+    expect(reading.disturbsAgreement).toBe(true);
+  });
+
   it("drops it even when a model reads two figures as taking no position", () => {
     const reading = reconcile({
       cleanText: "Maybe 9000 or 10000", offerOnTable: 8_000, senderVerified: true, sourceKind: "human",
@@ -486,5 +494,23 @@ describe("a parked fee the creator has moved on from", () => {
     reply(w, inv, "Thanks, looking forward to hearing from you");
     await tick(w);
     expect(row(w, inv).pending_fee).toBe(8_000);
+  });
+});
+
+describe("curly apostrophes, as phones type them", () => {
+  it("I’m in confirms like I'm in", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "I\u2019m in");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+  });
+
+  it("I can’t after confirming reaches the manager", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    reply(w, inv, "Sorry, I can\u2019t do this anymore. I\u2019m not interested.");
+    await tick(w);
+    expect(openEsc(w, inv)).toHaveLength(1);
   });
 });

@@ -195,7 +195,12 @@ export function reconcile(params: {
     unclearKind,
     senderVerified,
     sourceKind,
-    disturbsAgreement: candidates.length > 0 || HARD_DISSENT.test(cleanText.replace(/\bno (problem|worries|issue|issues|doubt|hesitation)\b/gi, " ")),
+    // Also what the model saw as a counter or a no, even if no figure came of it ("I'd want double that").
+    disturbsAgreement:
+      candidates.length > 0 ||
+      model?.feeStance === "PROPOSES_FEE" ||
+      model?.feeStance === "DECLINES" ||
+      HARD_DISSENT.test(cleanText.replace(/\bno (problem|worries|issue|issues|doubt|hesitation)\b/gi, " ")),
   };
 }
 
