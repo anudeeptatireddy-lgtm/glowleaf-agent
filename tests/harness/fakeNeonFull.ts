@@ -121,6 +121,16 @@ export class FakeNeonFull {
       });
       return [{ id: this.messages.length }];
     }
+    if (t.startsWith("SELECT 1 FROM outbox WHERE idempotency_key")) {
+      return this.outbox.some((o) => o.idempotency_key === params[0]) ? [{ "?column?": 1 }] : [];
+    }
+    if (t.startsWith("INSERT INTO messages") && t.includes("DO UPDATE SET processed_at")) {
+      const [header, from, to, subject, at] = params as string[];
+      const m = this.messages.find((x) => x.message_id_header === header);
+      if (m) m.processed_at = at;
+      else this.messages.push({ direction: "inbound", message_id_header: header, from, to, subject, received_at: at, processed_at: at, attempts: 0 });
+      return [];
+    }
     if (t.startsWith("SELECT 1 FROM messages WHERE message_id_header = $1 AND processed_at IS NOT NULL")) {
       const [header] = params as [string];
       return this.messages.some((m) => m.message_id_header === header && m.processed_at) ? [{ "?column?": 1 }] : [];
@@ -177,6 +187,7 @@ export class FakeNeonFull {
         params as any[];
       const row = this.invitations.find((i) => i.invite_id === inviteId);
       if (row) {
+        const wasClosed = row.phase === "DECLINED" || row.phase === "NO_RESPONSE";
         if (phase !== null) row.phase = phase;
         if (lockedFee !== null) row.locked_fee = lockedFee;
         if (pendingFee !== null) row.pending_fee = pendingFee;
@@ -185,7 +196,8 @@ export class FakeNeonFull {
         if (declineReason !== null) row.decline_reason = declineReason;
         row.last_inbound_at = lastInboundAt;
         row.flags_json = { ...row.flags_json, ...JSON.parse(flagsJson) };
-        if (phaseChanged) row.close_at = closedAt;
+        if (phase === "DECLINED" && wasClosed) row.close_at = row.close_at ?? closedAt;
+        else if (phaseChanged) row.close_at = closedAt;
       }
       return [];
     }

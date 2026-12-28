@@ -109,7 +109,44 @@ describe("the late window applies to declines too", () => {
   });
 });
 
+describe("the late window cannot be renewed", () => {
+  it("runs from the first close, however often the creator writes back", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "I'd need 18000 for this");
+    await tick(w);
+    reply(w, inv, "Then 16000 at least");
+    await tick(w);
+    const firstClose = row(w, inv).close_at;
+    w.clock.advanceMinutes(23 * 60);
+    reply(w, inv, "How about 17000?");
+    await tick(w);
+    expect(row(w, inv).close_at).toBe(firstClose);
+    w.clock.advanceMinutes(2 * 60);
+    reply(w, inv, "Fine, 8000 works");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("DECLINED");
+  });
+});
+
 describe("STOP and unread replies", () => {
+  it("a STOP is marked done as it is applied, so reading it again cannot halt a later run", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    const stop = { messageId: "<stop1@mgr>", from: inv.manager_email, to: "agent@glowleaf.example", subject: "x", bodyText: "STOP", headers: {}, attachments: [] };
+    w.mail.deliver(stop as any);
+    await tick(w);
+    expect(w.db.runs[0].status).toBe("HALTED");
+    expect(w.db.messages.find((m: any) => m.message_id_header === "<stop1@mgr>")?.processed_at).toBeTruthy();
+
+    w.db.runs.push({ run_id: "RUN2", uploader: "boss@glowleaf.com", status: "ACTIVE", first_send_at: null, summary_sent_at: null });
+    addInvitation(w, { invite_id: "INV-NEW", run_id: "RUN2", phase: "QUEUED" });
+    w.mail = new SimMail();
+    w.mail.deliver(stop as any);
+    await tick(w);
+    expect(w.db.runs[1].status).toBe("ACTIVE");
+  });
+
   it("STOP at the back of a slow queue still halts the run in the same tick", async () => {
     const w = world();
     const first = addInvitation(w);

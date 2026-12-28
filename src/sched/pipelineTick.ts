@@ -345,7 +345,6 @@ export async function processInbound(
 
   // The kill switch (11.4: a STOP from an uploader or manager, "in any thread") is applied across everything
   // fetched before anything else: it must not wait behind a long queue for a later tick.
-  const halted = new Set<string>();
   for (const mail of inbound) {
     try {
       if (!isStopCommand(cleanMessage({ bodyText: mail.bodyText }))) continue;
@@ -354,16 +353,27 @@ export async function processInbound(
     }
     const done = await client(`SELECT 1 FROM messages WHERE message_id_header = $1 AND processed_at IS NOT NULL`, [mail.messageId]);
     if (done.length > 0) continue; // an old STOP read again must not halt a newer run
-    if ((await haltRunForSender(client, mail.from, now, mail.headers["authentication-results"])).length === 0) continue;
-    halted.add(mail.messageId);
-    await enqueueOutbox(client, {
-      inviteId: null,
-      kind: "halt",
-      to: mail.from,
-      subject: HALT_SUBJECT,
-      body: renderHaltBody(mail.from, now.toISOString()),
-      idempotencyKey: `${mail.messageId}:HALT`,
-    });
+    // A confirmation already queued for this message proves it was applied, even if the tick died before saying so.
+    const applied = await client(`SELECT 1 FROM outbox WHERE idempotency_key = $1`, [`${mail.messageId}:HALT`]);
+    if (applied.length === 0) {
+      if ((await haltRunForSender(client, mail.from, now, mail.headers["authentication-results"])).length === 0) continue;
+      await enqueueOutbox(client, {
+        inviteId: null,
+        kind: "halt",
+        to: mail.from,
+        subject: HALT_SUBJECT,
+        body: renderHaltBody(mail.from, now.toISOString()),
+        idempotencyKey: `${mail.messageId}:HALT`,
+      });
+    }
+    // Marked done at once, so the loop below only moves the cursor past it.
+    await client(
+      `INSERT INTO messages (direction, message_id_header, "from", "to", subject, received_at, processed_at)
+       VALUES ('inbound', $1, $2, $3, $4, $5, $5)
+       ON CONFLICT (message_id_header) DO UPDATE SET processed_at = $5`,
+      [mail.messageId, mail.from, mail.to, mail.subject, now.toISOString()],
+    );
+    processed++;
   }
 
   for (const [index, mail] of inbound.entries()) {
@@ -394,12 +404,6 @@ export async function processInbound(
         [mail.messageId, MAX_ATTEMPTS],
       );
       if (again.length === 0) continue;
-    }
-
-    if (halted.has(mail.messageId)) {
-      await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
-      processed++;
-      continue;
     }
 
     // A manager's PROCEED / DECLINE_EXTRA / DROP / HANDLE reply inside an escalation thread (7.5).
@@ -590,7 +594,10 @@ export async function processInbound(
          decline_reason = COALESCE($7, decline_reason),
          last_inbound_at = $8,
          flags_json = flags_json || $9::jsonb,
-         close_at = CASE WHEN $10::boolean THEN $11::timestamptz ELSE close_at END
+         close_at = CASE
+           WHEN $2 = 'DECLINED' AND phase IN ('DECLINED','NO_RESPONSE') THEN COALESCE(close_at, $11::timestamptz)
+           WHEN $10::boolean THEN $11::timestamptz
+           ELSE close_at END
        WHERE invite_id = $1`,
       [
         match.inviteId,
