@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 
 const inbox: { uid: number; subject: string }[] = [];
 let sentNext = 100;
-const fetches: { range: unknown; uid: boolean }[] = [];
+const fetches: { range: unknown; uid: boolean; source?: unknown }[] = [];
+const searches: Record<string, unknown>[] = [];
 
 vi.mock("imapflow", () => {
   class FakeImap {
@@ -20,11 +21,12 @@ vi.mock("imapflow", () => {
       if (folder !== "INBOX") throw new Error("no such folder");
       return { release() {} };
     }
-    async search() {
+    async search(query: Record<string, unknown>) {
+      searches.push(query);
       return [];
     }
-    async *fetch(range: string | number[], query: { source?: boolean }, options?: { uid?: boolean }) {
-      fetches.push({ range, uid: options?.uid === true });
+    async *fetch(range: string | number[], query: { source?: unknown }, options?: { uid?: boolean }) {
+      fetches.push({ range, uid: options?.uid === true, source: query.source });
       // Like the real server: without options.uid a range means sequence numbers (position in the folder).
       const picked = inbox.filter((m, i) => {
         const n = options?.uid ? m.uid : i + 1;
@@ -43,7 +45,7 @@ vi.mock("imapflow", () => {
   return { ImapFlow: FakeImap };
 });
 
-import { ImapSmtpTransport, INBOX_BATCH, lookAtMailbox } from "../src/mail/imapSmtp.js";
+import { ImapSmtpTransport, INBOX_BATCH, SOURCE_MAX_BYTES, lookAtMailbox } from "../src/mail/imapSmtp.js";
 
 const cfg = { imapHost: "x", smtpHost: "x", user: "agent@example.com", appPassword: "x" };
 
@@ -88,6 +90,29 @@ describe("INBOX cursor", () => {
     const second = await transport.fetchNew();
     expect(second.map((m) => m.cursorToken)).toEqual([1041, 1042, 1043, 1044, 1045]);
     expect(transport.behind).toBe(false);
+  });
+
+  it("downloads only the start of each message, so a few huge ones cannot overrun a tick", async () => {
+    fill([11, 12]);
+    const { transport } = withCursor({ INBOX: { uidvalidity: 1, last_uid: 10 } });
+    await transport.fetchNew();
+    const downloads = fetches.filter((f) => f.source);
+    expect(downloads.length).toBeGreaterThan(0);
+    for (const f of downloads) expect(f.source).toEqual({ maxLength: SOURCE_MAX_BYTES });
+  });
+
+  it("during a backlog, looks first for agent threads and for people who may send STOP", async () => {
+    fill(Array.from({ length: INBOX_BATCH + 5 }, (_, i) => i + 1001));
+    searches.length = 0;
+    const rows = { INBOX: { uidvalidity: 1, last_uid: 1000 } } as Record<string, unknown>;
+    const client = async (text: string, params: unknown[] = []) => {
+      if (text.startsWith("SELECT uidvalidity, last_uid FROM mail_cursor")) return rows[params[0] as string] ? [rows[params[0] as string]] : [];
+      if (text.includes("manager_email")) return [{ email: "boss@brand.com" }];
+      return [];
+    };
+    const transport = new ImapSmtpTransport(client as never, { ...cfg, commandFrom: ["uploader@brand.com"] });
+    await transport.fetchNew();
+    expect(searches[0].or).toEqual([{ subject: "[INV-" }, { from: "uploader@brand.com" }, { from: "boss@brand.com" }]);
   });
 
   it("a database that has never seen the mailbox starts from now instead of downloading all of it", async () => {

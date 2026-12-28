@@ -19,6 +19,8 @@ export interface ImapSmtpConfig {
   appPassword: string;
   /** The Gmail folder outbound mail is filed to; varies by locale/label setup. */
   sentFolder?: string;
+  /** Addresses, besides open runs' managers, whose mail is read first during a backlog (the uploaders). */
+  commandFrom?: string[];
   /** Where Gmail files mail it judged to be spam; replies landing there are recovered by the sweep. */
   spamFolder?: string;
   /**
@@ -41,6 +43,10 @@ const SWEEP_MAX = 25;
 /** At most this many new INBOX messages are downloaded per tick, so a backlog (an outage, a busy mailbox) is worked
  * through over several ticks instead of one that outlives the function's time limit and never moves the cursor. */
 export const INBOX_BATCH = 40;
+/** Only the start of each message is downloaded: the text comes first, and attachment contents are never used. */
+export const SOURCE_MAX_BYTES = 1024 * 1024;
+/** After this long spent downloading, what has arrived is handled and the rest waits for the next tick. */
+const FETCH_BUDGET_MS = 20_000;
 /** mail_cursor row remembering when this database first saw the mailbox; its last_uid column holds epoch ms. */
 const STARTED_KEY = "__started__";
 /** Subjects that can carry work for the agent: every creator mail, escalation and report it sends names one of these. */
@@ -327,15 +333,18 @@ export class ImapSmtpTransport implements Transport {
           if (message.uid > lastUid) uids.push(message.uid); // "n:*" can include the boundary itself
         }
         uids.sort((a, b) => a - b);
-        this.behind = uids.length > INBOX_BATCH;
 
-        if (uids.length > 0) {
-          for await (const message of imap.fetch(uids.slice(0, INBOX_BATCH), { source: true, uid: true }, { uid: true })) {
+        // Small chunks, oldest first, so that stopping on time still leaves a gap-free run the cursor can advance over.
+        const batch = uids.slice(0, INBOX_BATCH);
+        const stopAt = Date.now() + FETCH_BUDGET_MS;
+        for (let i = 0; i < batch.length && (i === 0 || Date.now() < stopAt); i += 5) {
+          for await (const message of imap.fetch(batch.slice(i, i + 5), { source: { maxLength: SOURCE_MAX_BYTES }, uid: true }, { uid: true })) {
             results.push(await this.parseSource(message.source!, message.uid, message.uid));
           }
-          // confirmProcessed() moves the cursor up to each UID in turn, so they must be handled oldest first.
-          results.sort((a, b) => (a.cursorToken as number) - (b.cursorToken as number));
         }
+        // confirmProcessed() moves the cursor up to each UID in turn, so they must be handled oldest first.
+        results.sort((a, b) => (a.cursorToken as number) - (b.cursorToken as number));
+        this.behind = results.length < uids.length;
 
         // The cursor is NOT advanced here. Advancing it now (before the
         // caller has durably stored any of these messages) would mean a
@@ -354,9 +363,11 @@ export class ImapSmtpTransport implements Transport {
       // never seen. Best-effort: a sweep failure must never break the poll.
       const seen = new Set(results.map((r) => r.messageId));
       const startedAt = (await this.getCursor(STARTED_KEY)).lastUid; // 0 for a database older than this marker
+      // While a backlog is being worked through, pull out of it first what cannot wait: the agent's own threads,
+      // and anything from a person who may send STOP.
+      const urgent = this.behind ? await this.commandSenders() : [];
       for (const [folder, subjectFilter] of [
-        // While a backlog is being worked through, pull the agent's own threads out of it first.
-        ["INBOX", this.behind ? "[INV-" : undefined],
+        ["INBOX", this.behind ? { or: [{ subject: "[INV-" }, ...urgent.map((from) => ({ from }))] } : undefined],
         [this.cfg.spamFolder ?? DEFAULT_SPAM_FOLDER, "[INV-"],
         [DEFAULT_ALL_MAIL_FOLDER, "[INV-"], // archived by a filter, or anywhere else the mailbox put it
       ] as const) {
@@ -409,6 +420,15 @@ export class ImapSmtpTransport implements Transport {
     return rows.length > 0;
   }
 
+  /** The people whose STOP the agent obeys: the uploaders, and the managers of runs still open. */
+  private async commandSenders(): Promise<string[]> {
+    const rows = await this.client(
+      `SELECT DISTINCT lower(i.manager_email) AS email FROM invitations i JOIN runs r ON r.run_id = i.run_id
+        WHERE r.status NOT IN ('SUMMARISED','HALTED') LIMIT 20`,
+    );
+    return [...new Set([...(this.cfg.commandFrom ?? []), ...rows.map((r) => String(r.email))])].filter(Boolean);
+  }
+
   /**
    * Re-reads the last SWEEP_DAYS of one folder and returns the messages whose
    * Message-ID is in neither `alreadyFetched` (this poll) nor the messages
@@ -419,7 +439,7 @@ export class ImapSmtpTransport implements Transport {
     imap: ImapFlow,
     folder: string,
     alreadyFetched: Set<string>,
-    subjectFilter: string | undefined,
+    subjectFilter: string | Record<string, unknown> | undefined,
     budget: number,
     startedAt = 0,
   ): Promise<InboundMail[]> {
@@ -438,7 +458,8 @@ export class ImapSmtpTransport implements Transport {
     let failure = "";
     try {
       const query: Record<string, unknown> = { since: new Date(Math.max(Date.now() - SWEEP_DAYS * 86_400_000, startedAt)) };
-      if (subjectFilter) query.subject = subjectFilter;
+      if (typeof subjectFilter === "string") query.subject = subjectFilter;
+      else if (subjectFilter) Object.assign(query, subjectFilter);
       const uids = await imap.search(query, { uid: true });
       listed = Array.isArray(uids) ? uids.length : 0;
       if (!Array.isArray(uids) || uids.length === 0) return out;
@@ -462,7 +483,7 @@ export class ImapSmtpTransport implements Transport {
       unseenCount = unseen.length;
       if (unseen.length === 0) return out;
 
-      for await (const m of imap.fetch(unseen.map((u) => u.uid), { source: true, uid: true }, { uid: true })) {
+      for await (const m of imap.fetch(unseen.map((u) => u.uid), { source: { maxLength: SOURCE_MAX_BYTES }, uid: true }, { uid: true })) {
         const mail = await this.parseSource(m.source!, m.uid, undefined, folder);
         // INBOX mail is as trusted here as on the normal path. Anything Gmail
         // filed as spam is where spoofed mail lives, and recovered mail feeds

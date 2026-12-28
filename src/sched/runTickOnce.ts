@@ -60,7 +60,7 @@ export async function runTickOnce(opts: { force?: boolean } = {}): Promise<Recor
   }
 
   async function runLocked(): Promise<Record<string, unknown>> {
-  const transport = new ImapSmtpTransport(client, mailCfg);
+  const transport = new ImapSmtpTransport(client, { ...mailCfg, commandFrom: config.uploaders });
 
   const chain = buildChainFromConfig();
   const baseResolver = chain.length > 0 ? makeModelResolver(chain, new NeonReadingCache(client), config.llmTimeoutS * 1000) : undefined;
