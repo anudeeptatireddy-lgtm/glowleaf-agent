@@ -92,6 +92,57 @@ describe("closed invitations", () => {
   });
 });
 
+describe("the late window applies to declines too", () => {
+  it("records when a creator declined, and ignores a change of heart two days later", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "I'd need 18000 for this");
+    await tick(w);
+    reply(w, inv, "Then 16000 at least");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("DECLINED");
+    expect(row(w, inv).close_at).toBeTruthy();
+    w.clock.advanceMinutes(48 * 60);
+    reply(w, inv, "Fine, 8000 works");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("DECLINED");
+  });
+});
+
+describe("STOP and unread replies", () => {
+  it("STOP at the back of a slow queue still halts the run in the same tick", async () => {
+    const w = world();
+    const first = addInvitation(w);
+    const second = addInvitation(w);
+    const real = Date.now;
+    let clock = real();
+    Date.now = () => (clock += 20_000); // every look at the time is 20 s later: the budget runs out at once
+    try {
+      reply(w, first, "Yes, 8000");
+      reply(w, second, "Yes, 8000");
+      w.mail.deliver({
+        messageId: "<stop@mgr>", from: first.manager_email, to: "agent@glowleaf.example", subject: "please", bodyText: "STOP",
+        headers: {}, attachments: [],
+      } as any);
+      await tick(w);
+    } finally {
+      Date.now = real;
+    }
+    expect(w.db.runs[0].status).toBe("HALTED");
+  });
+
+  it("nobody is closed as silent while replies are still waiting to be read", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    w.clock.advanceMinutes(61);
+    await tick(w); // the reminder
+    w.clock.advanceMinutes(106 - 61);
+    w.mail.behind = true;
+    await tick(w);
+    expect(row(w, inv).phase).toBe("OFFERED");
+  });
+});
+
 describe("after the counter, the offer on the table is the counter", () => {
   async function countered(w: World) {
     const inv = addInvitation(w);

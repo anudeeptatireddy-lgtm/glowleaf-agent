@@ -121,6 +121,10 @@ export class FakeNeonFull {
       });
       return [{ id: this.messages.length }];
     }
+    if (t.startsWith("SELECT 1 FROM messages WHERE message_id_header = $1 AND processed_at IS NOT NULL")) {
+      const [header] = params as [string];
+      return this.messages.some((m) => m.message_id_header === header && m.processed_at) ? [{ "?column?": 1 }] : [];
+    }
     if (t.startsWith("UPDATE messages SET attempts = attempts + 1 WHERE message_id_header")) {
       const [header, max] = params as [string, number];
       const m = this.messages.find((x) => x.message_id_header === header);
@@ -169,7 +173,7 @@ export class FakeNeonFull {
       return row ? [{ ...row }] : [];
     }
     if (t.startsWith("UPDATE invitations SET") && t.includes("phase = COALESCE($2")) {
-      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson] =
+      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson, phaseChanged, closedAt] =
         params as any[];
       const row = this.invitations.find((i) => i.invite_id === inviteId);
       if (row) {
@@ -181,6 +185,7 @@ export class FakeNeonFull {
         if (declineReason !== null) row.decline_reason = declineReason;
         row.last_inbound_at = lastInboundAt;
         row.flags_json = { ...row.flags_json, ...JSON.parse(flagsJson) };
+        if (phaseChanged) row.close_at = closedAt;
       }
       return [];
     }

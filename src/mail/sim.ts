@@ -6,6 +6,7 @@ import type { InboundMail, OutboundMail, Transport } from "./transport.js";
  * push replies into.
  */
 export class SimMail implements Transport {
+  behind = false;
   readonly sent: OutboundMail[] = [];
   private inbox: InboundMail[] = [];
   private seenMessageIds = new Set<string>();

@@ -343,6 +343,29 @@ export async function processInbound(
   let deferred = 0;
   const startedAt = Date.now();
 
+  // The kill switch (11.4: a STOP from an uploader or manager, "in any thread") is applied across everything
+  // fetched before anything else: it must not wait behind a long queue for a later tick.
+  const halted = new Set<string>();
+  for (const mail of inbound) {
+    try {
+      if (!isStopCommand(cleanMessage({ bodyText: mail.bodyText }))) continue;
+    } catch {
+      continue; // unreadable: handled per message below
+    }
+    const done = await client(`SELECT 1 FROM messages WHERE message_id_header = $1 AND processed_at IS NOT NULL`, [mail.messageId]);
+    if (done.length > 0) continue; // an old STOP read again must not halt a newer run
+    if ((await haltRunForSender(client, mail.from, now, mail.headers["authentication-results"])).length === 0) continue;
+    halted.add(mail.messageId);
+    await enqueueOutbox(client, {
+      inviteId: null,
+      kind: "halt",
+      to: mail.from,
+      subject: HALT_SUBJECT,
+      body: renderHaltBody(mail.from, now.toISOString()),
+      idempotencyKey: `${mail.messageId}:HALT`,
+    });
+  }
+
   for (const [index, mail] of inbound.entries()) {
     // What is left is not stored or marked read, so the next tick fetches it again.
     if (index > 0 && Date.now() - startedAt > PROCESS_BUDGET_MS) {
@@ -373,29 +396,7 @@ export async function processInbound(
       if (again.length === 0) continue;
     }
 
-    // Kill switch (11.4): a STOP from an uploader or manager address halts
-    // the run(s) it's tied to, checked before any thread matching — "in any
-    // thread" (7.5) means this isn't limited to the creator-reply flow.
-    let stoppedRunIds: string[] = [];
-    try {
-      const stopCheckText = cleanMessage({ bodyText: mail.bodyText });
-      if (isStopCommand(stopCheckText)) {
-        stoppedRunIds = await haltRunForSender(client, mail.from, now, mail.headers["authentication-results"]);
-      }
-    } catch {
-      // cleanMessage fails closed on unparseable markup; a STOP that can't
-      // even be read this way falls through to the normal per-message
-      // AGENT_ERROR path below via thread matching, not silently ignored.
-    }
-    if (stoppedRunIds.length > 0) {
-      await enqueueOutbox(client, {
-        inviteId: null,
-        kind: "halt",
-        to: mail.from,
-        subject: HALT_SUBJECT,
-        body: renderHaltBody(mail.from, now.toISOString()),
-        idempotencyKey: `${mail.messageId}:HALT`,
-      });
+    if (halted.has(mail.messageId)) {
       await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
       processed++;
       continue;
@@ -461,7 +462,7 @@ export async function processInbound(
       continue;
     }
     const invRow = invRows[0];
-    const invitation = toInvitationState(invRow, Boolean(invRow.close_at) && !withinLateReplyWindow(new Date(invRow.close_at), now, { lateReplyHours }));
+    const invitation = toInvitationState(invRow, !invRow.close_at || !withinLateReplyWindow(new Date(invRow.close_at), now, { lateReplyHours }));
 
     // Per-message isolation (11.3 "any unexpected exception during a
     // message: caught per message; the invitation escalates AGENT_ERROR;
@@ -588,7 +589,8 @@ export async function processInbound(
          escalation_reason = COALESCE($6, escalation_reason),
          decline_reason = COALESCE($7, decline_reason),
          last_inbound_at = $8,
-         flags_json = flags_json || $9::jsonb
+         flags_json = flags_json || $9::jsonb,
+         close_at = CASE WHEN $10::boolean THEN $11::timestamptz ELSE close_at END
        WHERE invite_id = $1`,
       [
         match.inviteId,
@@ -608,6 +610,8 @@ export async function processInbound(
             return Number.isFinite(ask) && ask > 0 ? { creatorAsk: ask } : {};
           })(),
         }),
+        applied.patch.phase != null,
+        applied.patch.phase === "DECLINED" ? now.toISOString() : null,
       ],
     );
 
@@ -874,7 +878,9 @@ export async function runPipelineTick(params: {
       idempotencyKey: `IMAP_DOWN:${now.toISOString().slice(0, 13)}`,
     }).catch(() => undefined);
   }
-  const { reminders, closes } = await fireDueTimers(client, now, config, imapHealthy);
+  // While replies are still waiting to be read, silence is not yet evidence: hold the closes back (as for 11.3).
+  const caughtUp = imapHealthy && !deferred && !transport.behind;
+  const { reminders, closes } = await fireDueTimers(client, now, config, caughtUp);
   const summarySent = await maybeSendSummary(client, now, config.timers);
   await runWatchdog(client, now, config.operatorEmail);
   await checkEscalationAccounting(client, now, config.operatorEmail);

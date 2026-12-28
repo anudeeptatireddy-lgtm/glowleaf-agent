@@ -27,6 +27,8 @@ export interface OutboundMail {
 }
 
 export interface Transport {
+  /** True when the last fetchNew() left mail unread for a later tick. */
+  behind?: boolean;
   /** Per-folder summary of the last fetchNew()'s safety sweep, for diagnostics. Optional. */
   sweepLog?: string[];
   /** Poll for new mail since the stored cursor; never redelivers a Message-ID already seen. */
