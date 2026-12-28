@@ -88,6 +88,8 @@ export interface Reading {
   unclearKind?: "sentiment_only" | "no_fee" | "several_candidates" | "foreign_currency" | "ambiguous_separator" | "very_low" | "per_item" | "conditional_unverifiable";
   senderVerified: boolean;
   sourceKind: "human" | "auto" | "bounce";
+  /** The reply names a figure or pushes back, however its stance was read. */
+  disturbsAgreement?: boolean;
 }
 
 export type Action =

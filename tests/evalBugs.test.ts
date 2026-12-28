@@ -6,6 +6,7 @@ import { SimMail } from "../src/mail/sim.js";
 import { FakeNeonDb } from "./harness/fakeNeon.js";
 import { ingestRun } from "../src/ingest/ingestRun.js";
 import { decide } from "../src/policy/decide.js";
+import { reconcile } from "../src/pipeline/reconcile.js";
 import { buildXlsx, CREATORS_HEADER, INVITATIONS_HEADER } from "./harness/workbookBuilder.js";
 
 const row = (w: World, inv: any) => w.db.invitations.find((i: any) => i.invite_id === inv.invite_id)!;
@@ -454,7 +455,13 @@ describe("a parked fee the creator has moved on from", () => {
     return inv;
   }
 
-  it.each(["Actually I'd need 18000 for this", "Maybe 9000 or 10000, not sure yet"])("%j drops it, so PROCEED cannot lock the old figure", async (text) => {
+  it.each([
+    "Actually I'd need 18000 for this",
+    "Maybe 9000 or 10000, not sure yet",
+    "Hmm, that's too low for me",
+    "Actually my fee is 9000 USD",
+    "I have been thinking about this a lot over the weekend and honestly, after speaking to a few people, 9500 is where I would need to be",
+  ])("%j drops it, so PROCEED cannot lock the old figure", async (text) => {
     const w = world();
     const inv = await parked(w);
     reply(w, inv, text);
@@ -463,6 +470,14 @@ describe("a parked fee the creator has moved on from", () => {
     managerSays(w, inv, "PROCEED", "<p7@mgr>");
     await tick(w);
     expect(row(w, inv).locked_fee).toBeNull();
+  });
+
+  it("drops it even when a model reads two figures as taking no position", () => {
+    const reading = reconcile({
+      cleanText: "Maybe 9000 or 10000", offerOnTable: 8_000, senderVerified: true, sourceKind: "human",
+      model: { feeStance: "NO_FEE_POSITION", amountCandidateId: null, evidence: "", signals: [], uncoveredTopics: [], conditional: false, pricingStructure: "SINGLE_TOTAL" } as any,
+    });
+    expect(reading.disturbsAgreement).toBe(true);
   });
 
   it("small talk leaves it in place", async () => {

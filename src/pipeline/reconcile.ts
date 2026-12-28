@@ -195,6 +195,7 @@ export function reconcile(params: {
     unclearKind,
     senderVerified,
     sourceKind,
+    disturbsAgreement: candidates.length > 0 || HARD_DISSENT.test(cleanText.replace(/\bno (problem|worries|issue|issues|doubt|hesitation)\b/gi, " ")),
   };
 }
 
