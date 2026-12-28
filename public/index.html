@@ -356,6 +356,13 @@ async function runTick() {
   }
 }
 
+// In chunks: spreading a whole file into String.fromCharCode overflows the call stack past about 100 KB.
+function toBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
 async function uploadRoster() {
   const fileInput = $("#fileInput");
   const uploader = $("#uploaderInput").value.trim();
@@ -371,7 +378,7 @@ async function uploadRoster() {
   try {
     const file = fileInput.files[0];
     const buf = await file.arrayBuffer();
-    const fileBase64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+    const fileBase64 = toBase64(new Uint8Array(buf));
     const outcome = await api("/api/dashboard/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

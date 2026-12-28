@@ -6,6 +6,8 @@ import { enqueueOutbox } from "../outbound/outbox.js";
 import type { Issue, Note, RunPlan } from "./types.js";
 
 export const M1_SUBJECT = "Roster file could not be processed: no emails sent";
+export const DUPLICATE_SUBJECT = "Roster file already uploaded: nothing new sent";
+export const OVERLAP_SUBJECT = "Roster rows already uploaded were ignored";
 
 export interface NeonLike {
   (text: string, params?: unknown[]): Promise<any[]>;
@@ -51,7 +53,15 @@ export async function ingestRun(opts: {
     fileSha256,
   ]);
   if (existing.length > 0) {
-    return { kind: "DUPLICATE", runId: existing[0].run_id };
+    const runId: string = existing[0].run_id;
+    await notifyUploader(
+      client,
+      uploader,
+      DUPLICATE_SUBJECT,
+      `This file was already uploaded as run ${runId}. It was ignored: no new offer was queued.`,
+      `${runId}:M1:DUPLICATE:${uploader}`,
+    );
+    return { kind: "DUPLICATE", runId };
   }
 
   const suppressionRows = await client(`SELECT email_norm FROM suppression`, []);
@@ -100,7 +110,23 @@ export async function ingestRun(opts: {
     .filter((i) => existingIds.has(i.inviteId.toLowerCase()))
     .map((i) => i.inviteId);
 
+  // One notice per file and uploader, naming every ignored row (5.6.4).
+  const noticeOverlap = (outcomeLine: string) =>
+    notifyUploader(
+      client,
+      uploader,
+      OVERLAP_SUBJECT,
+      [
+        "These rows were ignored, already in progress or finished under original terms:",
+        ...ignoredInviteIds.map((id) => `- ${id}`),
+        "",
+        outcomeLine,
+      ].join("\n"),
+      `OVERLAP:${fileSha256}:${uploader}`,
+    );
+
   if (newInvitations.length === 0) {
+    if (ignoredInviteIds.length > 0) await noticeOverlap("The file held nothing new, so no offer was queued.");
     return { kind: "OVERLAP_ONLY", ignoredInviteIds };
   }
 
@@ -145,7 +171,20 @@ export async function ingestRun(opts: {
     return queries;
   });
 
+  if (ignoredInviteIds.length > 0) {
+    await noticeOverlap(`The other ${plan.invitations.length} invitation(s) were accepted as run ${runId}.`);
+  }
+
   return { kind: "ACCEPTED", runId, acceptedInviteIds: plan.invitations.map((i) => i.inviteId), ignoredInviteIds, notes: validated.notes };
+}
+
+/** "M1" is the outbox kind that goes to the uploader. A notice that fails to queue must not fail the upload. */
+async function notifyUploader(client: NeonLike, uploader: string, subject: string, body: string, idempotencyKey: string) {
+  try {
+    await enqueueOutbox(client, { inviteId: null, kind: "M1", to: uploader, subject, body, idempotencyKey });
+  } catch (err) {
+    console.warn("[ingest] uploader notice not queued:", (err as Error).message);
+  }
 }
 
 async function blockRun(client: NeonLike, fileSha256: string, uploader: string, issues: Issue[], notes: Note[]): Promise<IngestOutcome> {

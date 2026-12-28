@@ -30,6 +30,16 @@ echo "Using project $project_id."
 url=$(neon connection-string --project-id "$project_id")
 DATABASE_URL="$url" node scripts/apply-schema.mjs
 
+cat <<'WARNING'
+
+WARNING: the new database is empty. Switching to it loses what the old one remembers:
+  - The opt-out list (suppression table) is empty: creators who opted out could be emailed again.
+  - There is no run history: re-uploading an old roster sends its offers again.
+  - Negotiations still open in the old database are not carried over.
+To keep the opt-outs, copy the suppression table from the old database before uploading any roster.
+
+WARNING
+
 echo "Pointing Vercel at the new database ..."
 printf '%s' "$url" | vercel env add DATABASE_URL production --sensitive --force >/dev/null
 unset url

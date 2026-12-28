@@ -1,6 +1,12 @@
 import * as XLSX from "xlsx";
-import { matchSheetName, resolveHeader } from "./schema.js";
+import { matchSheetName, resolveHeader, CREATORS_REQUIRED, CREATORS_OPTIONAL, INVITATIONS_REQUIRED } from "./schema.js";
 import { canonicalizeHeader, isBlankCell } from "./text.js";
+import { excelSerialToYmd } from "./date.js";
+
+const USED_COLUMNS = new Set<string>([...CREATORS_REQUIRED, ...CREATORS_OPTIONAL, ...INVITATIONS_REQUIRED]);
+
+// Plain Node exposes SSF only on the CommonJS default export; bundlers and the test runner expose it by name.
+const SSF: { is_date: (format: string) => boolean } = (XLSX as any).SSF ?? (XLSX as any).default.SSF;
 
 export interface SheetTable {
   /** canonical header name -> raw cell value, one object per data row, plus the 1-based row number as it appears in the file (for issue reporting). */
@@ -26,6 +32,7 @@ function extractSheet(sheet: XLSX.WorkSheet): SheetTable {
   const ref = sheet["!ref"];
   const structuralIssues: string[] = [];
   let hasUncachedFormula = false;
+  const zeroFormulaCols = new Set<number>();
   let hasErrorCell = false;
 
   if (!ref) {
@@ -42,9 +49,6 @@ function extractSheet(sheet: XLSX.WorkSheet): SheetTable {
     if ((c as { hidden?: boolean })?.hidden) hiddenCols.add(Number(idx));
   }
 
-  // Read raw rows as arrays, skipping fully-blank rows (T0).
-  const aoa: unknown[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });
-
   // Scan every cell in range for error values / uncached formulas (V01) and
   // merged/hidden data (V04, best-effort).
   for (let R = range.s.r; R <= range.e.r; R++) {
@@ -53,7 +57,18 @@ function extractSheet(sheet: XLSX.WorkSheet): SheetTable {
       const cell = sheet[addr] as XLSX.CellObject | undefined;
       if (!cell) continue;
       if (cell.t === "e") hasErrorCell = true;
-      if (cell.f !== undefined && cell.v === undefined) hasUncachedFormula = true;
+      // With no saved value a formula reads as an empty "z" stub, or as the 0 some generators save in its place.
+      // A saved "" is a real result (=IF(...,"") filled down a sheet) and a blank required field is V05 anyway.
+      if (cell.f !== undefined && (cell.t === "z" || cell.v === undefined)) hasUncachedFormula = true;
+      // A 0 can also be a real result, so it only counts in a column the agent reads (checked once headers are known).
+      else if (cell.f !== undefined && cell.v === 0) zeroFormulaCols.add(C - range.s.c);
+      // Date cells are made UTC dates here: XLSX's own `cellDates` builds them in the machine's time zone, which
+      // east of UTC reads a day early.
+      if (cell.t === "n" && cell.z && SSF.is_date(String(cell.z))) {
+        const { year, month, day } = excelSerialToYmd(cell.v as number);
+        cell.t = "d";
+        cell.v = new Date(Date.UTC(year, month - 1, day));
+      }
       if ((hiddenRows.has(R) || hiddenCols.has(C)) && cell.v !== undefined && cell.v !== null && cell.v !== "") {
         structuralIssues.push(`hidden row/column ${addr} holds data`);
       }
@@ -65,13 +80,18 @@ function extractSheet(sheet: XLSX.WorkSheet): SheetTable {
     }
   }
 
+  // Read raw rows as arrays, skipping fully-blank rows (T0).
+  const aoa: unknown[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });
+
   let headerRowIdx = aoa.findIndex((row) => row.some((c) => c !== null && String(c).trim() !== ""));
   if (headerRowIdx === -1) {
     return { rows: [], headers: [], duplicateHeaders: [], structuralIssues, hasUncachedFormula, hasErrorCell };
   }
 
-  const rawHeaders = (aoa[headerRowIdx] ?? []).map((c) => (c === null ? "" : String(c)));
+  // Array.from, not map: a formula stub leaves a hole in the row, and map would keep it.
+  const rawHeaders = Array.from(aoa[headerRowIdx] ?? [], (c) => (c === null || c === undefined ? "" : String(c)));
   const headers = rawHeaders.map((h) => resolveHeader(h));
+  if ([...zeroFormulaCols].some((c) => USED_COLUMNS.has(headers[c]))) hasUncachedFormula = true;
   const seen = new Set<string>();
   const duplicateHeaders: string[] = [];
   for (const h of headers) {
@@ -106,7 +126,8 @@ function extractSheet(sheet: XLSX.WorkSheet): SheetTable {
 export function readWorkbook(buffer: Buffer): WorkbookReadResult {
   let wb: XLSX.WorkBook;
   try {
-    wb = XLSX.read(buffer, { type: "buffer", cellDates: true, bookVBA: true });
+    // cellStyles is what makes XLSX report hidden rows and columns (V04) and keep each cell's number format.
+    wb = XLSX.read(buffer, { type: "buffer", cellStyles: true, bookVBA: true });
   } catch (err) {
     return { ok: false, reason: `unreadable: ${(err as Error).message}` };
   }

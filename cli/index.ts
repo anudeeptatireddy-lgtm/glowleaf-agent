@@ -5,8 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { sql } from "../src/store/db.js";
-import { tick } from "../src/sched/tick.js";
-import { SystemClock } from "../src/clock.js";
+import { runTickOnce } from "../src/sched/runTickOnce.js";
 import { ingestRun } from "../src/ingest/ingestRun.js";
 import { config } from "../src/config.js";
 import { buildChainFromConfig } from "../src/reading/buildChain.js";
@@ -45,12 +44,8 @@ async function main() {
       break;
     }
     case "tick": {
-      const client = sql();
-      const result = await tick({
-        clock: new SystemClock(),
-        db: { query: (text, params = []) => client(text, params) as unknown as Promise<any[]> },
-      });
-      console.log(JSON.stringify(result, null, 2));
+      // The full tick the dashboard button runs. A bare tick() only takes the lock and sends nothing.
+      console.log(JSON.stringify(await runTickOnce({ force: true }), null, 2));
       break;
     }
     case "selftest": {

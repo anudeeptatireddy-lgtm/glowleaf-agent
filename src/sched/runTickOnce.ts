@@ -47,6 +47,7 @@ export async function runTickOnce(opts: { force?: boolean } = {}): Promise<Recor
   // fake transport here — SimMail's send() doesn't deliver anything, and the
   // outbox would still mark rows SENT, silently losing real notifications.
   if (lockResult.halted || !lockResult.lockAcquired || !mailConfigured) {
+    if (lockResult.lockAcquired) await client(`UPDATE tick_lock SET lease_until = NULL WHERE id = 1`, []).catch(() => undefined);
     return { mode: mailConfigured ? "pipeline" : "heartbeat-only", ...lockResult };
   }
 

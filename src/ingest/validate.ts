@@ -80,7 +80,8 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
 
   const parsedCreators = new Map<string, CreatorRow>(); // key: casefold(creatorId)
   const creatorEmailOwners = new Map<string, string>(); // normalised email -> creatorId
-  const creatorIssueRows = new Set<number>();
+  const failedCreatorIds = new Set<string>(); // casefolded ids whose own Creators row has a problem
+  const fees: FeeCell[] = [];
 
   if (creators && creatorsHeadersOk) {
     const seenCreatorRows = new Set<string>();
@@ -149,6 +150,8 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
       const stdResult = parseFeeField(cells["standard_fee"], "Creators", fileRow, "standard_fee", ctx, issues);
       const maxResult = parseFeeField(cells["max_fee"], "Creators", fileRow, "max_fee", ctx, issues);
       if (!stdResult.ok || !maxResult.ok) rowOk = false;
+      if (stdResult.ok) fees.push({ row: fileRow, column: "standard_fee", value: stdResult.value });
+      if (maxResult.ok) fees.push({ row: fileRow, column: "max_fee", value: maxResult.value });
 
       if (stdResult.ok && maxResult.ok) {
         if (maxResult.value < stdResult.value) {
@@ -176,10 +179,12 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
           maxFee: maxResult.ok ? maxResult.value : 0,
         });
       } else if (creatorId) {
-        creatorIssueRows.add(fileRow);
+        failedCreatorIds.add(creatorKey);
       }
     }
   }
+
+  checkFeeOutliers(fees, issues);
 
   const parsedInvitations: InvitationRow[] = [];
   const seenInviteIds = new Set<string>();
@@ -237,7 +242,9 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         rowOk = false;
       } else {
         creatorId = normalizeLine(String(creatorIdRaw));
-        if (!parsedCreators.has(creatorId.toLowerCase()) && !creatorIssueRows.has(fileRow)) {
+        // Only claimed when the Creators sheet could be read, and never for a creator already reported there.
+        const key = creatorId.toLowerCase();
+        if (creatorsHeadersOk && !parsedCreators.has(key) && !failedCreatorIds.has(key)) {
           issues.push(issue("V06", "Invitations", fileRow, "creator_id", creatorId, "names a creator not on Creators", "Add this creator to the Creators sheet, or fix the creator_id."));
           rowOk = false;
         }
@@ -358,6 +365,23 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
   };
 }
 
+interface FeeCell {
+  row: number;
+  column: string;
+  value: number;
+}
+
+/** V10's last clause: a fee 100 times away from the file's median, either way, is a slipped zero rather than a price. */
+function checkFeeOutliers(fees: FeeCell[], issues: Issue[]) {
+  const sorted = fees.map((f) => f.value).sort((a, b) => a - b);
+  const median = (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
+  for (const { row, column, value } of fees) {
+    if (value >= median * 100 || value * 100 <= median) {
+      issues.push(issue("V10", "Creators", row, column, value, `is 100 times or more away from the file's median fee (${median})`, "Check for a missing or extra zero."));
+    }
+  }
+}
+
 function overflowIssue(total: number): Issue {
   return {
     code: "V00",
@@ -411,7 +435,7 @@ function checkRequiredColumns(sheet: SheetTable | null, sheetName: string, requi
     issues.push(issue("V01", sheetName, null, null, null, "a cell holds a spreadsheet error value", "Fix the formula or replace it with a plain value."));
   }
   if (sheet.hasUncachedFormula) {
-    issues.push(issue("V01", sheetName, null, null, null, "a formula cell has no cached value", "Open and save the file in Excel/Sheets so formulas cache a value."));
+    issues.push(issue("V01", sheetName, null, null, null, "a formula cell has no cached value (it reads as empty or 0)", "Open and save the file in Excel/Sheets so formulas cache a value, or type the value in place of the formula."));
   }
   const known = new Set([...required]);
   for (const h of sheet.headers) {
