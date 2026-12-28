@@ -2,7 +2,7 @@
 // reject. This one runs the whole agent against a real Postgres engine (in-process) with the real migrations.
 
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { ingestRun } from "../src/ingest/ingestRun.js";
 import { runPipelineTick } from "../src/sched/pipelineTick.js";
@@ -13,6 +13,10 @@ import { SimClock } from "../src/clock.js";
 import { ImapSmtpTransport } from "../src/mail/imapSmtp.js";
 import { cfg } from "./harness/edgeKit.js";
 import { buildXlsx, CREATORS_HEADER, INVITATIONS_HEADER } from "./harness/workbookBuilder.js";
+import invitationEndpoint from "../api/dashboard/invitation.js";
+
+const dashboard = vi.hoisted(() => ({ client: undefined as any }));
+vi.mock("../api/dashboard/_client.js", () => ({ dbClient: () => dashboard.client }));
 
 async function realDatabase() {
   const pg = new PGlite();
@@ -148,5 +152,39 @@ describe("the whole agent on real Postgres", () => {
     await client(`UPDATE outbox SET status = 'PENDING', attempts = attempts - 1 WHERE id = $1`, [1]);
     await client(`UPDATE outbox SET status = 'PENDING' WHERE idempotency_key = $1 AND status = 'BLOCKED'`, ["k"]);
     expect(failures).toEqual([]);
+  }, 60_000);
+});
+
+describe("the dashboard has no login", () => {
+  it("shows the text of the agent's mail to the creator and of nothing else", async () => {
+    const { client, failures } = await realDatabase();
+    await client(`INSERT INTO runs (run_id, uploader, file_sha256, status) VALUES ('R1', 'u@x.com', 'x', 'ACTIVE')`, []);
+    await client(
+      `INSERT INTO invitations (invite_id, run_id, creator_id, creator_email, creator_name, campaign, deliverables, post_deadline, manager_email, standard_fee, max_fee, phase)
+       VALUES ('INV-1', 'R1', 'C1', 'Creator@x.com', 'C', 'Camp', 'reel', '2027-02-01', 'boss@glowleaf.com', 8000, 10000, 'OFFERED')`,
+      [],
+    );
+    const mail = [
+      ["outbound", "<offer@x>", "agent@glowleaf.example", "creator@x.com", "the offer"],
+      ["outbound", "<brief@x>", "agent@glowleaf.example", "boss@glowleaf.com", "the manager brief"],
+      ["inbound", "<reply@x>", "creator@x.com", "agent@glowleaf.example", "the creator's reply"],
+    ];
+    for (const [direction, id, from, to, text] of mail) {
+      await client(
+        `INSERT INTO messages (invite_id, direction, message_id_header, "from", "to", subject, received_at, clean_text)
+         VALUES ('INV-1', $1, $2, $3, $4, 's', now(), $5)`,
+        [direction, id, from, to, text],
+      );
+    }
+    dashboard.client = client;
+    let body: any;
+    const res = { status: () => res, json: (b: unknown) => (body = b) };
+    await invitationEndpoint({ query: { inviteId: "INV-1" } } as any, res as any);
+    expect(failures).toEqual([]);
+    expect(Object.fromEntries(body.messages.map((m: any) => [m.message_id_header, m.clean_text]))).toEqual({
+      "<offer@x>": "the offer",
+      "<brief@x>": null,
+      "<reply@x>": null,
+    });
   }, 60_000);
 });

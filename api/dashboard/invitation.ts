@@ -20,10 +20,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const messages = await client(
       `SELECT id, direction, message_id_header, in_reply_to, "from", "to", subject,
-              received_at, CASE WHEN direction = 'outbound' THEN clean_text END AS clean_text,
+              received_at, CASE WHEN direction = 'outbound' AND lower("to") = lower($2) THEN clean_text END AS clean_text,
               source_kind, sender_verified, processed_at, analysis_json
          FROM messages WHERE invite_id = $1 ORDER BY received_at ASC`,
-      [inviteId],
+      [inviteId, invRows[0].creator_email],
     );
     const outbox = await client(
       `SELECT id, kind, "to", subject, status, attempts, sent_at, created_at
