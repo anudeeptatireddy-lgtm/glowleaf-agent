@@ -423,8 +423,10 @@ export class ImapSmtpTransport implements Transport {
   /** The people whose STOP the agent obeys: the uploaders, and the managers of runs still open. */
   private async commandSenders(): Promise<string[]> {
     const rows = await this.client(
-      `SELECT DISTINCT lower(i.manager_email) AS email FROM invitations i JOIN runs r ON r.run_id = i.run_id
-        WHERE r.status <> 'HALTED' LIMIT 20`,
+      // Managers of open runs first, then the most recent, so history can never push a live manager's STOP out.
+      `SELECT lower(i.manager_email) AS email FROM invitations i JOIN runs r ON r.run_id = i.run_id
+        WHERE r.status <> 'HALTED' GROUP BY lower(i.manager_email)
+        ORDER BY bool_or(r.status = 'ACTIVE') DESC, max(r.created_at) DESC LIMIT 50`,
     );
     return [...new Set([...(this.cfg.commandFrom ?? []), ...rows.map((r) => String(r.email))])].filter(Boolean);
   }

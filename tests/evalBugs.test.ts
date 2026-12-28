@@ -425,3 +425,22 @@ describe("a reopened invitation", () => {
     expect(row(w, inv).locked_fee).toBeNull();
   });
 });
+
+describe("PROCEED after the creator has pulled out", () => {
+  it("never confirms a creator who declined while a question was still open", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    reply(w, inv, "Can you do exclusivity for 3 months?");
+    await tick(w);
+    row(w, inv).pending_fee = 8_000;
+    reply(w, inv, "Actually no thanks, I'm not interested.");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("DECLINED");
+    expect(row(w, inv).pending_fee).toBeNull();
+    managerSays(w, inv, "PROCEED", "<p8@mgr>");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("DECLINED");
+    expect(row(w, inv).locked_fee).toBeNull();
+    expect(sentTo(w, inv.manager_email).some((m) => /already closed/.test(m.body))).toBe(true);
+  });
+});

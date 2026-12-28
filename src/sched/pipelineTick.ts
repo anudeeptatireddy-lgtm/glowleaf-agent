@@ -18,7 +18,7 @@ import { ACK_TEMPLATES, type AckResolver } from "../reading/ack.js";
 import { renderEscalationBody, escalationSubject } from "../report/escalation.js";
 import { parseManagerCommand } from "../pipeline/managerCommands.js";
 import { verifyManagerCommandSender } from "../pipeline/verify.js";
-import { COMMAND_HELP_TEXT, CONFIRMED_CHANGE_TEXT, NOTHING_TO_LOCK_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
+import { CLOSED_TEXT, COMMAND_HELP_TEXT, CONFIRMED_CHANGE_TEXT, NEEDS_A_PERSON_TEXT, NOTHING_TO_LOCK_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
 import { enqueueOutbox, flushOutboxOnce } from "../outbound/outbox.js";
 import { renderSummaryBody, renderUpdateBody, type SummaryLine, type PublicStatus } from "../report/summary.js";
 import { DEFAULT_BUDGETS, type InvitationState, type Phase, type TemplateId } from "../policy/types.js";
@@ -306,13 +306,17 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     const r = renderT10({ ...base, offer: String(offerOnTable(inv)), confirmed: inv.phase === "CONFIRMED" } as any);
     await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10` });
   } else if (cmd === "PROCEED") {
-    if (inv.phase === "CONFIRMED" && proceedCanApprove(esc.reason) && proceedCanApprove(inv.escalation_reason)) {
+    // One gate for both ways of confirming: never a closed invitation, and never over a matter that needs a person
+    // (judged on the latest reason as well as the one the escalation opened with).
+    const closed = inv.phase === "DECLINED" || inv.phase === "NO_RESPONSE";
+    const approvable = !closed && proceedCanApprove(esc.reason) && proceedCanApprove(inv.escalation_reason);
+    if (approvable && inv.phase === "CONFIRMED") {
       // The fee is already locked: PROCEED approves what they asked about, and the team follows up.
       await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
       await close("PROCEED");
       const r = renderT09({ ...base, fee: String(inv.locked_fee) } as any);
       await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
-    } else if (inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
+    } else if (approvable && inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
       await client(
         `UPDATE invitations SET phase = 'CONFIRMED', locked_fee = pending_fee, pending_fee = NULL, escalation_open = false WHERE invite_id = $1`,
         [inv.invite_id],
@@ -321,15 +325,15 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
       const r = renderT09({ ...base, fee: String(inv.pending_fee) } as any);
       await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
     } else {
-      // 7.5: with no agreed fee there is nothing to lock. Say so and leave the escalation open, so the deal is
-      // not left looking handled while nothing was sent.
+      // 7.5: PROCEED cannot act here. Say why and leave the escalation open, so the deal is not left looking
+      // handled while nothing was sent.
       await enqueueOutbox(client, {
         inviteId: esc.invite_id,
         kind: "M7",
         to: mail.from,
         subject: `Re: ${escalationSubject(esc.invite_id, false)}`,
-        body: inv.phase === "CONFIRMED" ? CONFIRMED_CHANGE_TEXT : NOTHING_TO_LOCK_TEXT,
-        idempotencyKey: `${mail.messageId}:NOTHING_TO_LOCK`,
+        body: closed ? CLOSED_TEXT : inv.phase === "CONFIRMED" ? CONFIRMED_CHANGE_TEXT : approvable ? NOTHING_TO_LOCK_TEXT : NEEDS_A_PERSON_TEXT,
+        idempotencyKey: `${mail.messageId}:CANNOT_PROCEED`,
       });
     }
   }
@@ -627,7 +631,7 @@ export async function processInbound(
       `UPDATE invitations SET
          phase = COALESCE($2, phase),
          locked_fee = COALESCE($3, locked_fee),
-         pending_fee = COALESCE($4, pending_fee),
+         pending_fee = CASE WHEN $2 = 'DECLINED' THEN NULL ELSE COALESCE($4, pending_fee) END,
          escalation_open = COALESCE($5, escalation_open),
          escalation_reason = COALESCE($6, escalation_reason),
          decline_reason = COALESCE($7, decline_reason),

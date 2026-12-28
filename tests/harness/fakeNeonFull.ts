@@ -211,7 +211,8 @@ export class FakeNeonFull {
       if (row) {
         if (phase !== null) row.phase = phase;
         if (lockedFee !== null) row.locked_fee = lockedFee;
-        if (pendingFee !== null) row.pending_fee = pendingFee;
+        if (phase === "DECLINED") row.pending_fee = null;
+        else if (pendingFee !== null) row.pending_fee = pendingFee;
         if (escalationOpen !== null) row.escalation_open = escalationOpen;
         if (escalationReason !== null) row.escalation_reason = escalationReason;
         if (declineReason !== null) row.decline_reason = declineReason;
