@@ -28,6 +28,17 @@ function sendClarification(
   return [{ type: "SEND_TEMPLATE", template }, { type: "SET_PHASE", phase: "CLARIFYING" }];
 }
 
+/**
+ * A fee parked while an escalation is open stops being what the creator agreed to once they ask for something
+ * else, refuse, or name figures that cannot be resolved. Left in place, a later PROCEED would lock it.
+ */
+function supersedesParkedFee(inv: InvitationState, reading: Reading, actions: Action[]): boolean {
+  if (inv.pendingFee === null || !reading.senderVerified || reading.sourceKind !== "human") return false;
+  if (actions.some((a) => a.type === "PARK_PENDING_FEE")) return false; // the new figure replaces it
+  const unresolvedFigures = reading.feeStance === "NO_FEE_POSITION" && !!reading.unclearKind && !["sentiment_only", "no_fee"].includes(reading.unclearKind);
+  return reading.feeStance === "PROPOSES_FEE" || reading.feeStance === "DECLINES" || unresolvedFigures;
+}
+
 /** 7.6: closed for silence, price or an unclear reply, and still inside the late window. */
 function canReopen(inv: InvitationState): boolean {
   if (inv.phase !== "DECLINED" && inv.phase !== "NO_RESPONSE") return false;
@@ -41,6 +52,7 @@ function canReopen(inv: InvitationState): boolean {
  */
 export function decide(inv: InvitationState, reading: Reading, budgets: Budgets = DEFAULT_BUDGETS): Action[] {
   const actions = applyRules(inv, reading, budgets);
+  if (supersedesParkedFee(inv, reading, actions)) actions.push({ type: "CLEAR_PENDING_FEE" });
   if (!canReopen(inv) || !reading.senderVerified || reading.sourceKind !== "human" || reading.signals.has("OPT_OUT")) return actions;
   const speaks = actions.some((a) => a.type === "SEND_TEMPLATE" || a.type === "APPEND_HOLD_CLAUSE" || a.type === "OPEN_ESCALATION");
   if (!speaks || actions.some((a) => a.type === "SET_PHASE" || a.type === "CLOSE")) return actions;

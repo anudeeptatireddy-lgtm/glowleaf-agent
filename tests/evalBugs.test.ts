@@ -444,3 +444,32 @@ describe("PROCEED after the creator has pulled out", () => {
     expect(sentTo(w, inv.manager_email).some((m) => /already closed/.test(m.body))).toBe(true);
   });
 });
+
+describe("a parked fee the creator has moved on from", () => {
+  async function parked(w: World) {
+    const inv = addInvitation(w);
+    reply(w, inv, "Can you do exclusivity for 3 months?");
+    await tick(w);
+    row(w, inv).pending_fee = 8_000; // they had accepted the offer alongside the question
+    return inv;
+  }
+
+  it.each(["Actually I'd need 18000 for this", "Maybe 9000 or 10000, not sure yet"])("%j drops it, so PROCEED cannot lock the old figure", async (text) => {
+    const w = world();
+    const inv = await parked(w);
+    reply(w, inv, text);
+    await tick(w);
+    expect(row(w, inv).pending_fee).toBeNull();
+    managerSays(w, inv, "PROCEED", "<p7@mgr>");
+    await tick(w);
+    expect(row(w, inv).locked_fee).toBeNull();
+  });
+
+  it("small talk leaves it in place", async () => {
+    const w = world();
+    const inv = await parked(w);
+    reply(w, inv, "Thanks, looking forward to hearing from you");
+    await tick(w);
+    expect(row(w, inv).pending_fee).toBe(8_000);
+  });
+});

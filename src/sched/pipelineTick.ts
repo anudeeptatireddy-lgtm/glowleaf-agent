@@ -631,7 +631,7 @@ export async function processInbound(
       `UPDATE invitations SET
          phase = COALESCE($2, phase),
          locked_fee = COALESCE($3, locked_fee),
-         pending_fee = CASE WHEN $2 = 'DECLINED' THEN NULL ELSE COALESCE($4, pending_fee) END,
+         pending_fee = CASE WHEN $2 = 'DECLINED' OR $10::boolean THEN NULL ELSE COALESCE($4, pending_fee) END,
          escalation_open = COALESCE($5, escalation_open),
          escalation_reason = COALESCE($6, escalation_reason),
          decline_reason = COALESCE($7, decline_reason),
@@ -657,6 +657,7 @@ export async function processInbound(
             return Number.isFinite(ask) && ask > 0 ? { creatorAsk: ask } : {};
           })(),
         }),
+        applied.patch.clearPendingFee === true,
       ],
     );
 

@@ -91,6 +91,8 @@ export interface Reading {
 }
 
 export type Action =
+  /** A newer fee position replaces the one parked for PROCEED. */
+  | { type: "CLEAR_PENDING_FEE" }
   | { type: "SEND_TEMPLATE"; template: TemplateId; vars?: Record<string, unknown> }
   | { type: "LOCK_FEE"; fee: number }
   | { type: "PARK_PENDING_FEE"; fee: number }

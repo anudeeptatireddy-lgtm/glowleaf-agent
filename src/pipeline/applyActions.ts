@@ -9,6 +9,7 @@ export interface InvitationPatch {
   phase?: Phase;
   lockedFee?: number;
   pendingFee?: number;
+  clearPendingFee?: boolean;
   escalationOpen?: boolean;
   escalationReason?: string;
   declineReason?: string;
@@ -42,6 +43,9 @@ export function applyActions(inv: InvitationState, actions: Action[]): ApplyResu
     switch (action.type) {
       case "LOCK_FEE":
         patch.lockedFee = action.fee;
+        break;
+      case "CLEAR_PENDING_FEE":
+        patch.clearPendingFee = true;
         break;
       case "PARK_PENDING_FEE":
         patch.pendingFee = action.fee;

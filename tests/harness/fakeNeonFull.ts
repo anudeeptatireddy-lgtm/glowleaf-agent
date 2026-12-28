@@ -205,13 +205,13 @@ export class FakeNeonFull {
       return row ? [{ ...row }] : [];
     }
     if (t.startsWith("UPDATE invitations SET") && t.includes("phase = COALESCE($2")) {
-      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson] =
+      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson, clearPending] =
         params as any[];
       const row = this.invitations.find((i) => i.invite_id === inviteId);
       if (row) {
         if (phase !== null) row.phase = phase;
         if (lockedFee !== null) row.locked_fee = lockedFee;
-        if (phase === "DECLINED") row.pending_fee = null;
+        if (phase === "DECLINED" || clearPending) row.pending_fee = null;
         else if (pendingFee !== null) row.pending_fee = pendingFee;
         if (escalationOpen !== null) row.escalation_open = escalationOpen;
         if (escalationReason !== null) row.escalation_reason = escalationReason;
