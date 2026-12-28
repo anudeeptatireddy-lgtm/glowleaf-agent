@@ -285,6 +285,13 @@ export function validateWorkbook(result: WorkbookReadResult, ctx: ValidateContex
         }
       }
 
+      for (const [column, text, limit] of [["campaign", campaign, 200], ["deliverables", deliverables, 1000]] as const) {
+        if (text.length > limit) {
+          issues.push(issue("V05", "Invitations", fileRow, column, text, `is longer than ${limit} characters, too long to put in an email`, "Shorten it."));
+          rowOk = false;
+        }
+      }
+
       const deadlineRaw = cells["post_deadline"];
       let postDeadline = "";
       if (isBlankCell(deadlineRaw)) {

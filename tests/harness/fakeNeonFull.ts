@@ -125,6 +125,17 @@ export class FakeNeonFull {
     if (t.startsWith("SELECT phase, escalation_open FROM invitations WHERE run_id")) {
       return this.invitations.filter((i) => i.run_id === params[0]).map((i) => ({ phase: i.phase, escalation_open: i.escalation_open }));
     }
+    if (t.startsWith("SELECT id, reason, thread_root_message_id FROM escalations")) {
+      return this.escalations
+        .filter((e) => e.invite_id === params[0] && e.status === "OPEN")
+        .map((e) => ({ id: e.id, reason: e.reason, thread_root_message_id: e.thread_root_message_id ?? null }));
+    }
+    if (t.startsWith("UPDATE invitations SET flags_json = flags_json ||") && t.includes("'reported' IS NULL")) {
+      const [id, json] = params as [string, string];
+      const row = this.invitations.find((i) => i.invite_id === id);
+      if (row && row.flags_json?.reported === undefined) row.flags_json = { ...row.flags_json, ...JSON.parse(json) };
+      return [];
+    }
     if (t.startsWith("UPDATE invitations SET flags_json = flags_json ||")) {
       const [inviteId, json] = params as [string, string];
       const row = this.invitations.find((i) => i.invite_id === inviteId);
@@ -163,7 +174,12 @@ export class FakeNeonFull {
       const m = this.messages.find((x) => x.message_id_header === header);
       if (!m || m.direction !== "inbound" || m.processed_at || (m.attempts ?? 0) >= max) return [];
       m.attempts = (m.attempts ?? 0) + 1;
-      return [{ id: 1 }];
+      return [{ id: 1, invite_id: m.invite_id ?? null }];
+    }
+    if (t.startsWith("UPDATE messages SET invite_id = $2")) {
+      const m = this.messages.find((x) => x.message_id_header === params[0]);
+      if (m) m.invite_id = params[1];
+      return [];
     }
     if (t.startsWith("UPDATE messages SET clean_text = $2")) {
       const m = this.messages.find((x) => x.message_id_header === params[0]);
@@ -367,7 +383,7 @@ export class FakeNeonFull {
     if (t.startsWith("INSERT INTO escalations")) {
       const [inviteId, reason, urgent] = params as any[];
       if (this.escalations.some((e) => e.invite_id === inviteId && e.status === "OPEN")) {
-        throw new Error("duplicate open escalation"); // matches the real unique-partial-index conflict the caller swallows
+        return []; // ON CONFLICT ... DO NOTHING
       }
       const id = this.escalations.length + 1;
       this.escalations.push({ id, invite_id: inviteId, reason, urgent, status: "OPEN" });
@@ -458,10 +474,18 @@ export class FakeNeonFull {
       if (row) row.status = "BLOCKED";
       return [];
     }
+    if (t.startsWith("UPDATE outbox SET status = 'PENDING' WHERE idempotency_key")) {
+      const row = this.outbox.find((o) => o.idempotency_key === params[0] && o.status === "BLOCKED");
+      if (row) row.status = "PENDING";
+      return [];
+    }
     if (t.startsWith("UPDATE outbox SET status = 'PENDING'")) {
       const [id] = params as [number];
       const row = this.outbox.find((o) => o.id === id);
-      if (row) row.status = "PENDING";
+      if (row) {
+        row.status = "PENDING";
+        if (t.includes("attempts - 1")) row.attempts -= 1;
+      }
       return [];
     }
     if (t.startsWith("SELECT idempotency_key FROM outbox WHERE status = 'SENT'") || t.startsWith("SELECT idempotency_key, sent_at FROM outbox WHERE status = 'SENT'")) {

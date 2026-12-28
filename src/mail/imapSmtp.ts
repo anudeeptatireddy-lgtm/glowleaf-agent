@@ -480,7 +480,7 @@ export class ImapSmtpTransport implements Transport {
         (await this.client(
           // An inbound message stored but never finished counts as unseen, so the pipeline gets another go at it.
           `SELECT message_id_header FROM messages WHERE message_id_header = ANY($1::text[])
-             AND NOT (direction = 'inbound' AND processed_at IS NULL AND attempts < 3)`,
+             AND NOT (direction = 'inbound' AND processed_at IS NULL AND attempts <= 3)`,
           [candidates.map((c) => c.messageId)],
         )).map(
           (r) => r.message_id_header as string,

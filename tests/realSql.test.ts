@@ -140,6 +140,13 @@ describe("the whole agent on real Postgres", () => {
     };
     expect(await t.sweepFolder(imap, "INBOX", new Set(), undefined, 5, 0)).toHaveLength(1);
     expect(t.sweepLog.join()).not.toMatch(/error/);
+    // Statements only the retry and quota paths reach, which the full run above never does.
+    await client(`UPDATE messages SET invite_id = $2 WHERE message_id_header = $1`, ["<a@x>", null]);
+    await client(`UPDATE messages SET attempts = attempts + 1 WHERE message_id_header = $1 AND direction = 'inbound' AND processed_at IS NULL AND attempts < $2 RETURNING id, invite_id`, ["<a@x>", 3]);
+    await client(`SELECT id, reason, thread_root_message_id FROM escalations WHERE invite_id = $1 AND status = 'OPEN'`, ["INV-1"]);
+    await client(`UPDATE invitations SET flags_json = flags_json || $2::jsonb WHERE invite_id = $1 AND flags_json->>'reported' IS NULL`, ["INV-1", "{}"]);
+    await client(`UPDATE outbox SET status = 'PENDING', attempts = attempts - 1 WHERE id = $1`, [1]);
+    await client(`UPDATE outbox SET status = 'PENDING' WHERE idempotency_key = $1 AND status = 'BLOCKED'`, ["k"]);
     expect(failures).toEqual([]);
   }, 60_000);
 });

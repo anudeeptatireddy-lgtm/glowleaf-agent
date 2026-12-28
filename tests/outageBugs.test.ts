@@ -51,6 +51,13 @@ describe("the guard does not block mail that has to go out", () => {
     expect(sentTo(w, inv.creator_email)).toHaveLength(1);
   });
 
+  it("still refuses a mail padded past 400 words by the roster", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "QUEUED", deliverables: Array.from({ length: 500 }, (_, i) => `item${i}`).join(" ") });
+    await tick(w);
+    expect(sentTo(w, inv.creator_email)).toHaveLength(0);
+  });
+
   it("holds mail over the daily quota and sends it later", async () => {
     const w = world();
     const inv = addInvitation(w, { phase: "QUEUED" });
@@ -132,6 +139,50 @@ describe("a tick that dies part-way loses nothing", () => {
   });
 });
 
+describe("a retry finishes what the dead tick started", () => {
+  it("sends a confirmation that was blocked before the invitation caught up", async () => {
+    const w = world();
+    const { done } = durableMail(w);
+    const inv = addInvitation(w);
+    reply(w, inv, "Yes, 8000 works for me");
+    failOn(w, "UPDATE invitations SET phase = COALESCE");
+    await expect(tick(w)).rejects.toThrow();
+    const fetch = w.mail.fetchNew;
+    w.mail.fetchNew = async () => {
+      throw new Error("mailbox unreachable");
+    };
+    await tick(w); // flushes the queued confirmation while the invitation still says OFFERED
+    w.mail.fetchNew = fetch;
+    await tick(w);
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+    expect(sentTo(w, inv.creator_email)).toHaveLength(1);
+    expect(done.size).toBe(1);
+  });
+
+  it("sends the manager brief when the first attempt to queue it failed", async () => {
+    const w = world();
+    durableMail(w);
+    const inv = addInvitation(w);
+    reply(w, inv, "Can I get an advance payment?");
+    failOn(w, "INSERT INTO outbox");
+    await expect(tick(w)).rejects.toThrow();
+    await tick(w);
+    expect(sentTo(w, inv.manager_email).filter((m) => /^ESCALATION/.test(m.subject))).toHaveLength(1);
+  });
+
+  it("reports a change that happened between queueing the summary and marking the run", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    w.clock.advanceMinutes(121);
+    failOn(w, "UPDATE runs SET status = 'SUMMARISED'");
+    await expect(tick(w)).rejects.toThrow();
+    reply(w, inv, "Yes, 8000 works for me");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+    expect(sentTo(w, "boss@glowleaf.com").some((m) => m.subject === "Creator outreach update")).toBe(true);
+  });
+});
+
 describe("records", () => {
   it("does not send the summary while replies are still waiting to be read", async () => {
     const w = world();
@@ -159,6 +210,8 @@ describe("records", () => {
     expect(stored.find((m: any) => m.message_id_header === "<personal@x>")!.clean_text).toBeUndefined();
     expect(w.db.events).toHaveLength(1);
     expect(w.db.events[0].evidence_json.quote).toContain("8000 works");
-    expect(w.db.messages.find((m: any) => m.direction === "outbound" && m.clean_text)).toBeTruthy();
+    const kept = w.db.messages.filter((m: any) => m.direction === "outbound" && m.clean_text);
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.every((m: any) => m.to === inv.creator_email)).toBe(true);
   });
 });

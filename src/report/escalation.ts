@@ -33,7 +33,10 @@ export function quoteCreatorWords(raw: string): string {
     .replace(/[\x00-\x1F\x7F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 300);
+    // Cut by character, not code unit: half an emoji is refused by the database.
+    .split(/(?:)/u)
+    .slice(0, 300)
+    .join("");
 }
 
 export function renderEscalationBody(p: EscalationBodyParams): string {

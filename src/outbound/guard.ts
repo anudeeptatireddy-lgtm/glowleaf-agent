@@ -277,6 +277,10 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
     if (wordCount > 120) {
       return { ok: false, code: "G9", reason: `body is ${wordCount} words, over the 120-word limit` };
     }
+    // And a ceiling on the whole mail, roster text included.
+    if (candidate.body.trim().split(/\s+/).length > 400) {
+      return { ok: false, code: "G9", reason: "body is over 400 words" };
+    }
     // The URL ban stays on the whole body: a link typed into the roster must never reach a creator from us.
     if (/https?:\/\//i.test(candidate.body)) {
       return { ok: false, code: "G9", reason: "creator body contains a URL" };

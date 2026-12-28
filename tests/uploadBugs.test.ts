@@ -241,3 +241,11 @@ describe("notices to the uploader (5.6.3, 5.6.4)", () => {
     if (outcome.kind === "ACCEPTED") expect(db.outbox[0].body).toContain(outcome.runId);
   });
 });
+
+describe("roster text that cannot fit in an email", () => {
+  it("is reported to the uploader instead of being accepted", () => {
+    const long = invite(1);
+    long[INVITATIONS_HEADER.indexOf("deliverables")] = "reel ".repeat(250);
+    expect(codesOf(roster({ invitations: [long, invite(2)] }))).toContain("V05");
+  });
+});

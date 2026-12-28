@@ -103,13 +103,13 @@ async function markSent(client: NeonLike, id: number, sentAt: string, inviteId: 
   await bumpBudgetCounterAndOutboundCount(client, inviteId, kind, sentAt);
 }
 /** Record what we sent in `messages`, so replies can be matched back by In-Reply-To and manager threads can be verified. */
-async function logOutbound(client: NeonLike, mail: OutboundMail, inviteId: string | null, now: Date): Promise<void> {
+async function logOutbound(client: NeonLike, mail: OutboundMail, inviteId: string | null, kind: string, now: Date): Promise<void> {
   try {
     await client(
       `INSERT INTO messages (direction, invite_id, message_id_header, in_reply_to, "references", "from", "to", subject, received_at, processed_at, clean_text)
        VALUES ('outbound', $1, $2, $3, $4, 'agent', $5, $6, $7, $7, $8)
        ON CONFLICT (message_id_header) DO NOTHING`,
-      [inviteId, mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.to, mail.subject, now.toISOString(), inviteId ? mail.body : null],
+      [inviteId, mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.to, mail.subject, now.toISOString(), inviteId && recipientTypeFor(kind) === "creator" ? mail.body : null],
     );
   } catch {
     // Logging must never undo a send that already happened.
@@ -158,7 +158,7 @@ export async function flushOutboxOnce(params: {
       }
       if (found) {
         await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
-        await logOutbound(client, { to: row.to, subject: row.subject, body: row.body, messageId: row.message_id_header }, row.invite_id, now);
+        await logOutbound(client, { to: row.to, subject: row.subject, body: row.body, messageId: row.message_id_header }, row.invite_id, row.kind, now);
         result.reconciledAsSent++;
         continue;
       }
@@ -177,7 +177,8 @@ export async function flushOutboxOnce(params: {
 
     if (!verdict.ok && verdict.code === "G12") {
       // PRD G12: over the 24-hour quota "the email waits... it is never dropped".
-      await markPendingForRetry(client, row.id);
+      // Nothing was sent, so the claim is not counted: a counted one makes the next tick search the Sent folder.
+      await client(`UPDATE outbox SET status = 'PENDING', attempts = attempts - 1 WHERE id = $1`, [row.id]);
       result.retried++;
       continue;
     }
@@ -232,7 +233,7 @@ export async function flushOutboxOnce(params: {
     try {
       await transport.send(mail);
       await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
-      await logOutbound(client, mail, row.invite_id, now);
+      await logOutbound(client, mail, row.invite_id, row.kind, now);
       result.sent++;
     } catch {
       // Crash/exception between the SMTP call and the SENT write: check the
@@ -240,7 +241,7 @@ export async function flushOutboxOnce(params: {
       const found = row.message_id_header ? await transport.findSent(row.message_id_header).catch(() => false) : false;
       if (found) {
         await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
-        await logOutbound(client, mail, row.invite_id, now);
+        await logOutbound(client, mail, row.invite_id, row.kind, now);
         result.reconciledAsSent++;
       } else {
         await markPendingForRetry(client, row.id);

@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { dbClient } from "./_client.js";
 
+// This endpoint has no login, so it shows only the agent's own creator mail: never what a creator or manager wrote.
 // Full detail for one invitation: the row itself, its message thread
 // (inbound + outbound, redacted analysis included), its outbox entries and
 // any escalations — everything the dashboard's thread view shows.
@@ -19,7 +20,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const messages = await client(
       `SELECT id, direction, message_id_header, in_reply_to, "from", "to", subject,
-              received_at, clean_text, source_kind, sender_verified, processed_at, analysis_json
+              received_at, CASE WHEN direction = 'outbound' THEN clean_text END AS clean_text,
+              source_kind, sender_verified, processed_at, analysis_json
          FROM messages WHERE invite_id = $1 ORDER BY received_at ASC`,
       [inviteId],
     );

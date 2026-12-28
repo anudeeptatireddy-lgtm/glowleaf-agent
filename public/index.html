@@ -323,7 +323,7 @@ async function openInvitation(inviteId) {
         <div class="msg ${m.direction}">
           <div class="meta">${m.direction === "outbound" ? "→ " : "← "}${esc(m.from)} → ${esc(m.to)} · ${fmt(m.received_at)} ${m.source_kind ? "· " + esc(m.source_kind) : ""} ${m.sender_verified === false ? "· ⚠ unverified" : ""}</div>
           <strong>${esc(m.subject || "(no subject)")}</strong>
-          <pre>${esc((m.clean_text || "").slice(0, 2000))}</pre>
+          <pre>${esc((m.clean_text || (m.direction === "inbound" ? "(reply text is not shown: this dashboard has no login)" : "")).slice(0, 2000))}</pre>
         </div>`).join("")
       : `<div class="empty">No messages yet.</div>`;
 
