@@ -237,9 +237,12 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
     candidate.kind === "M2" || candidate.kind === "escalation"
       ? candidate.body.split("\n").filter((l) => !l.startsWith("Their words:")).join("\n")
       : candidate.body;
+  // Only creator and manager mail is checked. The uploader's validation report and operator alerts quote rules
+  // ("max_fee >= standard_fee") and the offending cells themselves; blocking those leaves the uploader unanswered.
   if (
-    placeholderRe.test(withoutRosterText(candidate.subject, ctx.invitation?.rosterText)) ||
-    placeholderRe.test(withoutRosterText(bodyForG6, ctx.invitation?.rosterText))
+    (candidate.recipientType === "creator" || candidate.recipientType === "manager") &&
+    (placeholderRe.test(withoutRosterText(candidate.subject, ctx.invitation?.rosterText)) ||
+      placeholderRe.test(withoutRosterText(bodyForG6, ctx.invitation?.rosterText)))
   ) {
     return { ok: false, code: "G6", reason: "contains an unresolved placeholder or null token" };
   }
@@ -266,12 +269,15 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
     }
   }
 
-  // G9 — creator body word/URL limits.
+  // G9 — creator body word/URL limits. The word limit counts what the agent wrote: a detailed brief from the
+  // roster must not stop the offer from going out.
   if (candidate.recipientType === "creator") {
-    const wordCount = candidate.body.trim().split(/\s+/).filter(Boolean).length;
+    const ownWords = withoutRosterText(candidate.body, ctx.invitation?.rosterText);
+    const wordCount = ownWords.trim().split(/\s+/).filter(Boolean).length;
     if (wordCount > 120) {
       return { ok: false, code: "G9", reason: `body is ${wordCount} words, over the 120-word limit` };
     }
+    // The URL ban stays on the whole body: a link typed into the roster must never reach a creator from us.
     if (/https?:\/\//i.test(candidate.body)) {
       return { ok: false, code: "G9", reason: "creator body contains a URL" };
     }

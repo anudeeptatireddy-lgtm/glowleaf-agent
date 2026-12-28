@@ -13,6 +13,7 @@ export class FakeNeonFull {
   messages: Record<string, any>[] = [];
   outbox: Record<string, any>[] = [];
   escalations: Record<string, any>[] = [];
+  events: Record<string, any>[] = [];
   suppression: { email_norm: string; reason: string; source_message_id: string }[] = [];
   private nextOutboxId = 1;
 
@@ -22,14 +23,14 @@ export class FakeNeonFull {
     const t = text.replace(/\s+/g, " ").trim();
 
     if (t.startsWith("INSERT INTO messages") && t.includes("'outbound'")) {
-      const [invite_id, message_id_header, in_reply_to, references, to, subject, received_at] = params as any[];
+      const [invite_id, message_id_header, in_reply_to, references, to, subject, received_at, clean_text] = params as any[];
       // INSERT INTO outbox (below) leaves a bare stand-in row; production only writes this row after sending, with the real threading headers.
       const standIn = this.messages.find((m) => m.message_id_header === message_id_header);
       if (standIn) {
-        if (standIn.direction === "outbound") Object.assign(standIn, { in_reply_to, references });
+        if (standIn.direction === "outbound") Object.assign(standIn, { in_reply_to, references, clean_text });
         return [];
       }
-      this.messages.push({ direction: "outbound", invite_id, message_id_header, in_reply_to, references, from: "agent", to, subject, received_at, processed_at: received_at, attempts: 0 });
+      this.messages.push({ direction: "outbound", invite_id, message_id_header, in_reply_to, references, from: "agent", to, subject, received_at, processed_at: received_at, attempts: 0, clean_text });
       return [];
     }
     if (t.startsWith('SELECT message_id_header, "references" FROM messages')) {
@@ -163,6 +164,16 @@ export class FakeNeonFull {
       if (!m || m.direction !== "inbound" || m.processed_at || (m.attempts ?? 0) >= max) return [];
       m.attempts = (m.attempts ?? 0) + 1;
       return [{ id: 1 }];
+    }
+    if (t.startsWith("UPDATE messages SET clean_text = $2")) {
+      const m = this.messages.find((x) => x.message_id_header === params[0]);
+      if (m) m.clean_text = params[1];
+      return [];
+    }
+    if (t.startsWith("INSERT INTO events")) {
+      const [invite_id, actor, evidence] = params as string[];
+      this.events.push({ invite_id, actor, type: "CONFIRMED", evidence_json: JSON.parse(evidence) });
+      return [];
     }
     if (t.startsWith("UPDATE messages SET processed_at = $2, invite_id = $3, attempts")) {
       const [message_id_header, processed_at, invite_id] = params as any[];

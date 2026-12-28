@@ -106,10 +106,10 @@ async function markSent(client: NeonLike, id: number, sentAt: string, inviteId: 
 async function logOutbound(client: NeonLike, mail: OutboundMail, inviteId: string | null, now: Date): Promise<void> {
   try {
     await client(
-      `INSERT INTO messages (direction, invite_id, message_id_header, in_reply_to, "references", "from", "to", subject, received_at, processed_at)
-       VALUES ('outbound', $1, $2, $3, $4, 'agent', $5, $6, $7, $7)
+      `INSERT INTO messages (direction, invite_id, message_id_header, in_reply_to, "references", "from", "to", subject, received_at, processed_at, clean_text)
+       VALUES ('outbound', $1, $2, $3, $4, 'agent', $5, $6, $7, $7, $8)
        ON CONFLICT (message_id_header) DO NOTHING`,
-      [inviteId, mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.to, mail.subject, now.toISOString()],
+      [inviteId, mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.to, mail.subject, now.toISOString(), inviteId ? mail.body : null],
     );
   } catch {
     // Logging must never undo a send that already happened.
@@ -175,6 +175,12 @@ export async function flushOutboxOnce(params: {
     const ctx = await resolveGuardContext(row);
     const verdict = runGuard(candidate, ctx);
 
+    if (!verdict.ok && verdict.code === "G12") {
+      // PRD G12: over the 24-hour quota "the email waits... it is never dropped".
+      await markPendingForRetry(client, row.id);
+      result.retried++;
+      continue;
+    }
     if (!verdict.ok) {
       await markBlocked(client, row.id);
       result.blocked++;

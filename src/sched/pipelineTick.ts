@@ -302,9 +302,10 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     await close("DROP");
   } else if (cmd === "DECLINE_EXTRA") {
     await client(`UPDATE invitations SET escalation_open = false, pending_fee = NULL WHERE invite_id = $1`, [inv.invite_id]);
-    await close("DECLINE_EXTRA");
     const r = renderT10({ ...base, offer: String(offerOnTable(inv)), confirmed: inv.phase === "CONFIRMED" } as any);
-    await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10` });
+    await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10:${esc.id}` });
+    // Closed last: a tick that dies before this finds the escalation still open and applies the command again.
+    await close("DECLINE_EXTRA");
   } else if (cmd === "PROCEED") {
     // One gate for both ways of confirming: never a closed invitation, and never over a matter that needs a person
     // (judged on the latest reason as well as the one the escalation opened with).
@@ -313,17 +314,18 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     if (approvable && inv.phase === "CONFIRMED") {
       // The fee is already locked: PROCEED approves what they asked about, and the team follows up.
       await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
-      await close("PROCEED");
       const r = renderT09({ ...base, fee: String(inv.locked_fee) } as any);
-      await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
+      await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09:${esc.id}` });
+      await close("PROCEED");
     } else if (approvable && inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
       await client(
         `UPDATE invitations SET phase = 'CONFIRMED', locked_fee = pending_fee, pending_fee = NULL, escalation_open = false WHERE invite_id = $1`,
         [inv.invite_id],
       );
-      await close("PROCEED");
+      await recordConfirmation(client, inv.invite_id, "manager", { message_id: mail.messageId, quote: text.slice(0, 500), fee: inv.pending_fee });
       const r = renderT09({ ...base, fee: String(inv.pending_fee) } as any);
-      await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
+      await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09:${esc.id}` });
+      await close("PROCEED");
     } else {
       // 7.5: PROCEED cannot act here. Say why and leave the escalation open, so the deal is not left looking
       // handled while nothing was sent.
@@ -338,6 +340,15 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     }
   }
   return true;
+}
+
+/** PRD A8: every confirmation keeps the words and the message it rests on. */
+async function recordConfirmation(client: NeonLike, inviteId: string, actor: "creator" | "manager", evidence: Record<string, unknown>): Promise<void> {
+  await client(`INSERT INTO events (invite_id, actor, type, evidence_json) VALUES ($1,$2,'CONFIRMED',$3::jsonb)`, [
+    inviteId,
+    actor,
+    JSON.stringify(evidence),
+  ]);
 }
 
 export interface ProcessInboundResult {
@@ -429,13 +440,9 @@ export async function processInbound(
        ON CONFLICT (message_id_header) DO NOTHING RETURNING id`,
       [mail.messageId, mail.inReplyTo ?? null, mail.references ?? null, mail.from, mail.to, mail.subject, now.toISOString()],
     );
-    // The message row is durable (either just inserted, or already present
-    // from an earlier attempt) either way, so it's always safe to let the
-    // transport advance its own read cursor this far now — advancing any
-    // later risks silently losing a message never durably stored (see
-    // ImapSmtpTransport's doc comment); advancing here, regardless of how
-    // far the rest of this loop body gets, never does.
-    await transport.confirmProcessed?.(mail.cursorToken);
+    // The row holds no body, so the mailbox is the only copy of what they wrote. The read cursor therefore moves
+    // past a message only once it is finished (`finished` below): a tick that dies part-way fetches it again.
+    const finished = () => transport.confirmProcessed?.(mail.cursorToken);
 
     if (inserted.length === 0) {
       // Seen before (A10). Only one that never finished (the tick died part-way) is taken up again.
@@ -444,18 +451,42 @@ export async function processInbound(
           WHERE message_id_header = $1 AND direction = 'inbound' AND processed_at IS NULL AND attempts < $2 RETURNING id`,
         [mail.messageId, MAX_ATTEMPTS],
       );
-      if (again.length === 0) continue;
+      if (again.length === 0) {
+        const done = await client(`SELECT 1 FROM messages WHERE message_id_header = $1 AND processed_at IS NOT NULL`, [mail.messageId]);
+        if (done.length === 0 && operatorEmail) {
+          // Out of attempts: give up on it, but say so, or it vanishes without anyone knowing (PRD 8.1 step 1).
+          await enqueueOutbox(client, {
+            inviteId: null,
+            kind: "M5",
+            to: operatorEmail,
+            subject: operatorAlertSubject("a reply could not be processed"),
+            body: renderOperatorAlertBody({
+              whatFailed: `A message from ${mail.from} failed ${MAX_ATTEMPTS} times and was set aside (subject: ${mail.subject})`,
+              since: now.toISOString(),
+              affectedRunsAndInvitations: [],
+              whatAgentIsDoing: "Nothing automatic. Please read it in the mailbox and answer it by hand.",
+            }),
+            idempotencyKey: `${mail.messageId}:QUARANTINED`,
+          });
+        }
+        await finished();
+        continue;
+      }
     }
 
     // A manager's PROCEED / DECLINE_EXTRA / DROP / HANDLE reply inside an escalation thread (7.5).
     try {
       if (await handleManagerMessage(client, mail, now)) {
         await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
+        await finished();
         processed++;
         continue;
       }
     } catch {
-      // Never let a manager-message failure block the rest of the inbox.
+      // The command was not applied. Leave it and what follows for the next tick rather than treating it as an
+      // ordinary reply, which would mark it done and lose it.
+      deferred = inbound.length - index;
+      break;
     }
 
     const outboundRows = await client(
@@ -496,6 +527,7 @@ export async function processInbound(
         });
       }
       await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
+      await finished();
       continue;
     }
 
@@ -504,6 +536,7 @@ export async function processInbound(
       // matchThread named an invite_id that doesn't actually exist — mark it
       // handled so it isn't refetched forever; nothing more to act on.
       await client(`UPDATE messages SET processed_at = $2 WHERE message_id_header = $1`, [mail.messageId, now.toISOString()]);
+      await finished();
       continue;
     }
     const invRow = invRows[0];
@@ -543,6 +576,7 @@ export async function processInbound(
         now.toISOString(),
         match.inviteId,
       ]);
+      await finished();
       continue;
     }
 
@@ -668,11 +702,21 @@ export async function processInbound(
       ]);
     }
 
+    // Kept only for mail tied to an invitation: the mailbox also holds unrelated personal mail.
+    await client(`UPDATE messages SET clean_text = $2 WHERE message_id_header = $1`, [mail.messageId, cleanText]);
+    if (applied.patch.phase === "CONFIRMED" && invRow.phase !== "CONFIRMED") {
+      await recordConfirmation(client, match.inviteId, "creator", {
+        message_id: mail.messageId,
+        quote: cleanText.slice(0, 500),
+        fee: applied.patch.lockedFee ?? null,
+      });
+    }
     await client(`UPDATE messages SET processed_at = $2, invite_id = $3 WHERE message_id_header = $1`, [
       mail.messageId,
       now.toISOString(),
       match.inviteId,
     ]);
+    await finished();
     processed++;
   }
 
@@ -715,11 +759,8 @@ async function openQueuedInvitations(client: NeonLike, now: Date, cfg: PipelineT
       inviteId: row.invite_id,
     });
 
-    const updated = await client(`UPDATE invitations SET phase = 'OFFERED' WHERE invite_id = $1 AND phase = 'QUEUED' RETURNING invite_id`, [
-      row.invite_id,
-    ]);
-    if (updated.length === 0) continue; // raced with something else; skip rather than double-send
-
+    // Queue first: if anything fails after this, the row is still QUEUED and the next tick tries again (the
+    // idempotency key stops a second copy). The other way round left an OFFERED creator who was never emailed.
     await enqueueOutbox(client, {
       inviteId: row.invite_id,
       kind: "T01",
@@ -729,7 +770,10 @@ async function openQueuedInvitations(client: NeonLike, now: Date, cfg: PipelineT
       idempotencyKey: `${row.invite_id}:T01`,
     });
     await client(`UPDATE runs SET first_send_at = COALESCE(first_send_at, $2) WHERE run_id = $1`, [row.run_id, now.toISOString()]);
-    opened++;
+    const updated = await client(`UPDATE invitations SET phase = 'OFFERED' WHERE invite_id = $1 AND phase = 'QUEUED' RETURNING invite_id`, [
+      row.invite_id,
+    ]);
+    if (updated.length > 0) opened++;
   }
   return opened;
 }
@@ -903,21 +947,18 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
       body: renderSummaryBody(mail.lines),
     }));
 
-    let queued = false;
     for (const mail of mails) {
-      const inserted = await client(
+      await client(
         `INSERT INTO outbox (invite_id, kind, "to", subject, body, idempotency_key, status)
          VALUES (NULL, 'summary', $1, 'Creator outreach summary', $2, $3, 'PENDING')
          ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
         [mail.to, mail.body, mail.key],
       );
-      if (inserted.length > 0) queued = true;
     }
-    if (queued) {
-      for (const line of lines) await rememberReported(client, line);
-      await client(`UPDATE runs SET status = 'SUMMARISED', summary_sent_at = $2 WHERE run_id = $1`, [run.run_id, now.toISOString()]);
-      sent = true;
-    }
+    // Marked even when every row already existed: an earlier tick queued them and died before getting here.
+    for (const line of lines) await rememberReported(client, line);
+    await client(`UPDATE runs SET status = 'SUMMARISED', summary_sent_at = $2 WHERE run_id = $1`, [run.run_id, now.toISOString()]);
+    sent = true;
   }
 
   return sent;
@@ -975,7 +1016,8 @@ export async function runPipelineTick(params: {
   // While replies are still waiting to be read, silence is not yet evidence: hold the closes back (as for 11.3).
   const caughtUp = imapHealthy && !deferred && !transport.behind;
   const { reminders, closes } = await fireDueTimers(client, now, config, caughtUp);
-  const summarySent = await maybeSendSummary(client, now, config.timers);
+  // The summary closes whoever is still awaiting, so it waits for the same thing the closes do.
+  const summarySent = caughtUp ? await maybeSendSummary(client, now, config.timers) : false;
   await sendSummaryUpdates(client, now);
   await runWatchdog(client, now, config.operatorEmail);
   await checkEscalationAccounting(client, now, config.operatorEmail);
