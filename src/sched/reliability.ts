@@ -114,22 +114,22 @@ export async function haltRunForSender(
   const email = senderEmail.toLowerCase();
   const viaManager = await client(
     `SELECT DISTINCT i.run_id FROM invitations i JOIN runs r ON r.run_id = i.run_id
-     WHERE lower(i.manager_email) = $1 AND r.status NOT IN ('SUMMARISED','HALTED')`,
+     WHERE lower(i.manager_email) = $1 AND r.status <> 'HALTED'`,
     [email],
   );
   const viaUploader = await client(
-    `SELECT run_id FROM runs WHERE lower(uploader) = $1 AND status NOT IN ('SUMMARISED','HALTED')`,
+    `SELECT run_id FROM runs WHERE lower(uploader) = $1 AND status <> 'HALTED'`,
     [email],
   );
   const runIds = [...new Set([...viaManager, ...viaUploader].map((r) => r.run_id))];
   for (const runId of runIds) {
-    await client(`UPDATE runs SET status = 'HALTED' WHERE run_id = $1 AND status NOT IN ('SUMMARISED','HALTED')`, [runId]);
+    await client(`UPDATE runs SET status = 'HALTED' WHERE run_id = $1 AND status <> 'HALTED'`, [runId]);
   }
   return runIds;
 }
 
 export async function haltAllActiveRuns(client: NeonLike): Promise<string[]> {
-  const rows = await client(`SELECT run_id FROM runs WHERE status = 'ACTIVE'`, []);
+  const rows = await client(`SELECT run_id FROM runs WHERE status IN ('ACTIVE','SUMMARISED')`, []);
   for (const r of rows) {
     await client(`UPDATE runs SET status = 'HALTED' WHERE run_id = $1`, [r.run_id]);
   }

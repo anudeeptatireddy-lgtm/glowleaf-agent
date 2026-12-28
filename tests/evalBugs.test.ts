@@ -380,3 +380,48 @@ describe("a manager's STOP", () => {
     expect(w.mail.sent.map((m) => m.to)).toContain("boss@brand.example.org");
   });
 });
+
+describe("STOP after an early summary", () => {
+  it("still halts the run, so a late question gets no answer", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    expect(w.db.runs[0].status).toBe("SUMMARISED");
+    w.mail.deliver({ messageId: "<s5@mgr>", from: inv.manager_email, to: "agent@glowleaf.example", subject: "x", bodyText: "STOP", headers: {}, attachments: [] } as any);
+    await tick(w);
+    expect(w.db.runs[0].status).toBe("HALTED");
+    const before = sentTo(w, inv.creator_email).length;
+    reply(w, inv, "When is the deadline?");
+    await tick(w);
+    expect(sentTo(w, inv.creator_email)).toHaveLength(before);
+  });
+});
+
+describe("a withdrawal behind an open extra-term question", () => {
+  it("is told to the manager, and PROCEED then does not send 'we're confirmed'", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    reply(w, inv, "Can I get an advance payment?");
+    await tick(w);
+    reply(w, inv, "Actually I'm not interested anymore, I can't do this.");
+    await tick(w);
+    expect(sentTo(w, inv.manager_email).some((m) => /Something new on this one/.test(m.body))).toBe(true);
+    managerSays(w, inv, "PROCEED", "<p9@mgr>");
+    await tick(w);
+    expect(row(w, inv).escalation_open).toBe(true);
+    expect(outboxOf(w, inv.invite_id).some((o: any) => o.kind === "T09")).toBe(false);
+  });
+});
+
+describe("a reopened invitation", () => {
+  it("lapses with the same 24-hour window it was reopened in", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "NO_RESPONSE", close_at: w.clock.now().toISOString() });
+    reply(w, inv, "When is the deadline?");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("OFFERED");
+    w.clock.advanceMinutes(25 * 60);
+    reply(w, inv, "Yes, 8000");
+    await tick(w);
+    expect(row(w, inv).locked_fee).toBeNull();
+  });
+});

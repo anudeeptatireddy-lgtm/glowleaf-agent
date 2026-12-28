@@ -62,9 +62,15 @@ export function offerOnTable(row: any): number {
   return row.locked_fee ?? (row.counters_sent > 0 || row.phase === "COUNTERED" ? row.max_fee : row.standard_fee);
 }
 
-function toInvitationState(row: any, lateWindowClosed = false): InvitationState {
+function toInvitationState(row: any, now: Date, lateReplyHours: number): InvitationState {
+  const closed = row.phase === "DECLINED" || row.phase === "NO_RESPONSE";
+  // Closed with no record of when counts as long ago, so the window is never open for ever.
+  const windowShut = !row.close_at || !withinLateReplyWindow(new Date(row.close_at), now, { lateReplyHours });
+  // A reopened invitation keeps the close it came from; once that window passes it is closed again.
+  const lapsed = ["OFFERED", "CLARIFYING", "COUNTERED"].includes(row.phase) && Boolean(row.close_at) && windowShut && !row.escalation_open;
+  const lateWindowClosed = closed ? windowShut : lapsed;
   return {
-    phase: row.phase,
+    phase: lapsed ? "NO_RESPONSE" : row.phase,
     standardFee: row.standard_fee,
     maxFee: row.max_fee,
     offerFee: offerOnTable(row),
@@ -104,6 +110,14 @@ function reasonInWords(reason: string): string {
   return `The reply needs a human decision (${reason.toLowerCase().replace(/[_:]/g, " ")}).`;
 }
 
+/** On a confirmed deal PROCEED may approve an extra ask or a question, never a withdrawal, dispute or safety matter. */
+function proceedCanApprove(reason: string | null | undefined): boolean {
+  return !reason || reason.startsWith("EXTRA_TERM") || reason === "TAX_TERM" || reason === "INFO_REQUEST";
+}
+
+/** Matters the manager must hear about even when an escalation is already open for something milder. */
+const SERIOUS_REASONS = new Set(["DISPUTE", "FEE_CHANGE_AFTER_CONFIRM", "SAFETY", "LEGAL_OR_COMPLIANCE", "THIRD_PARTY", "PAYMENT_ROUTE"]);
+
 /** Opens (at most one) OPEN escalation for an invitation and emails the manager the M2 brief, in a thread whose root we remember. */
 async function openEscalationAndNotify(
   client: NeonClient,
@@ -118,7 +132,24 @@ async function openEscalationAndNotify(
      ON CONFLICT (invite_id) WHERE status = 'OPEN' DO NOTHING RETURNING id`,
     [invRow.invite_id, esc.reason, esc.urgent],
   ).catch(() => [] as any[]);
-  if (ins.length === 0) return; // already open: the manager already has the brief (7.5 append is not modeled)
+  if (ins.length === 0) {
+    // Already open. A more serious matter replaces the reason on file and is added to the same thread (7.5).
+    if (!SERIOUS_REASONS.has(esc.reason)) return;
+    const raised = await client(`UPDATE escalations SET reason = $2 WHERE invite_id = $1 AND status = 'OPEN' AND reason <> $2 RETURNING id`, [
+      invRow.invite_id,
+      esc.reason,
+    ]);
+    if (raised.length === 0) return;
+    await enqueueOutbox(client, {
+      inviteId: invRow.invite_id,
+      kind: "M7",
+      to: invRow.manager_email,
+      subject: `Re: ${escalationSubject(invRow.invite_id, false)}`,
+      body: `Something new on this one. ${reasonInWords(esc.reason)}\nPlease read the creator's latest message before replying.`,
+      idempotencyKey: `${invRow.invite_id}:M7:${raised[0].id}:${esc.reason}`,
+    });
+    return;
+  }
 
   const position = offerOnTable(invRow);
   const sentAt = invRow.last_outbound_at
@@ -275,8 +306,7 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
     const r = renderT10({ ...base, offer: String(offerOnTable(inv)), confirmed: inv.phase === "CONFIRMED" } as any);
     await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10` });
   } else if (cmd === "PROCEED") {
-    const changingDeal = esc.reason === "DISPUTE" || esc.reason === "FEE_CHANGE_AFTER_CONFIRM";
-    if (inv.phase === "CONFIRMED" && !changingDeal) {
+    if (inv.phase === "CONFIRMED" && proceedCanApprove(esc.reason) && proceedCanApprove(inv.escalation_reason)) {
       // The fee is already locked: PROCEED approves what they asked about, and the team follows up.
       await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
       await close("PROCEED");
@@ -473,7 +503,7 @@ export async function processInbound(
       continue;
     }
     const invRow = invRows[0];
-    const invitation = toInvitationState(invRow, !invRow.close_at || !withinLateReplyWindow(new Date(invRow.close_at), now, { lateReplyHours }));
+    const invitation = toInvitationState(invRow, now, lateReplyHours);
 
     // Per-message isolation (11.3 "any unexpected exception during a
     // message: caught per message; the invitation escalates AGENT_ERROR;
@@ -603,10 +633,7 @@ export async function processInbound(
          decline_reason = COALESCE($7, decline_reason),
          last_inbound_at = $8,
          flags_json = flags_json || $9::jsonb,
-         close_at = CASE
-           WHEN $2 = 'DECLINED' AND phase IN ('DECLINED','NO_RESPONSE') THEN COALESCE(close_at, $11::timestamptz)
-           WHEN $10::boolean THEN $11::timestamptz
-           ELSE close_at END
+         close_at = CASE WHEN $2 = 'DECLINED' THEN COALESCE(close_at, $8) WHEN $2 = 'CONFIRMED' THEN NULL ELSE close_at END
        WHERE invite_id = $1`,
       [
         match.inviteId,
@@ -626,8 +653,6 @@ export async function processInbound(
             return Number.isFinite(ask) && ask > 0 ? { creatorAsk: ask } : {};
           })(),
         }),
-        applied.patch.phase != null,
-        applied.patch.phase === "DECLINED" ? now.toISOString() : null,
       ],
     );
 
@@ -774,7 +799,7 @@ export async function fireDueTimers(
       // 11.3: while inbound polling has been failing, a reply may simply not
       // have arrived yet — closing as NO_RESPONSE here would trust silence
       // that isn't trustworthy.
-      await client(`UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE invite_id = $1`, [row.invite_id, now.toISOString()]);
+      await client(`UPDATE invitations SET phase = 'NO_RESPONSE', close_at = COALESCE(close_at, $2) WHERE invite_id = $1`, [row.invite_id, now.toISOString()]);
       closes++;
     }
   }
@@ -853,7 +878,7 @@ export async function maybeSendSummary(client: NeonLike, now: Date, cfg: Pick<Ti
     }
 
     await client(
-      `UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2
+      `UPDATE invitations SET phase = 'NO_RESPONSE', close_at = COALESCE(close_at, $2)
        WHERE run_id = $1 AND phase IN ('OFFERED','CLARIFYING','COUNTERED') AND escalation_open = false`,
       [run.run_id, now.toISOString()],
     );

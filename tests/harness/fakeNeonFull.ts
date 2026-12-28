@@ -136,6 +136,13 @@ export class FakeNeonFull {
         .sort((a, b) => a.run_id.localeCompare(b.run_id) || a.invite_id.localeCompare(b.invite_id))
         .map((i) => ({ ...i, uploader: this.runs.find((r) => r.run_id === i.run_id)!.uploader }));
     }
+    if (t.startsWith("UPDATE escalations SET reason")) {
+      const [inviteId, reason] = params as [string, string];
+      const e = this.escalations.find((x) => x.invite_id === inviteId && x.status === "OPEN" && x.reason !== reason);
+      if (!e) return [];
+      e.reason = reason;
+      return [{ id: e.id }];
+    }
     if (t.startsWith("SELECT 1 FROM outbox WHERE idempotency_key")) {
       return this.outbox.some((o) => o.idempotency_key === params[0]) ? [{ "?column?": 1 }] : [];
     }
@@ -198,11 +205,10 @@ export class FakeNeonFull {
       return row ? [{ ...row }] : [];
     }
     if (t.startsWith("UPDATE invitations SET") && t.includes("phase = COALESCE($2")) {
-      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson, phaseChanged, closedAt] =
+      const [inviteId, phase, lockedFee, pendingFee, escalationOpen, escalationReason, declineReason, lastInboundAt, flagsJson] =
         params as any[];
       const row = this.invitations.find((i) => i.invite_id === inviteId);
       if (row) {
-        const wasClosed = row.phase === "DECLINED" || row.phase === "NO_RESPONSE";
         if (phase !== null) row.phase = phase;
         if (lockedFee !== null) row.locked_fee = lockedFee;
         if (pendingFee !== null) row.pending_fee = pendingFee;
@@ -211,8 +217,8 @@ export class FakeNeonFull {
         if (declineReason !== null) row.decline_reason = declineReason;
         row.last_inbound_at = lastInboundAt;
         row.flags_json = { ...row.flags_json, ...JSON.parse(flagsJson) };
-        if (phase === "DECLINED" && wasClosed) row.close_at = row.close_at ?? closedAt;
-        else if (phaseChanged) row.close_at = closedAt;
+        if (phase === "DECLINED") row.close_at = row.close_at ?? lastInboundAt;
+        else if (phase === "CONFIRMED") row.close_at = null;
       }
       return [];
     }
@@ -237,21 +243,21 @@ export class FakeNeonFull {
       }
       return [];
     }
-    if (t.startsWith("UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE invite_id")) {
+    if (t.startsWith("UPDATE invitations SET phase = 'NO_RESPONSE', close_at = COALESCE(close_at, $2) WHERE invite_id")) {
       const [inviteId, closeAt] = params as [string, string];
       const row = this.invitations.find((i) => i.invite_id === inviteId);
       if (row) {
         row.phase = "NO_RESPONSE";
-        row.close_at = closeAt;
+        row.close_at = row.close_at ?? closeAt;
       }
       return [];
     }
-    if (t.startsWith("UPDATE invitations SET phase = 'NO_RESPONSE', close_at = $2 WHERE run_id")) {
+    if (t.startsWith("UPDATE invitations SET phase = 'NO_RESPONSE', close_at = COALESCE(close_at, $2) WHERE run_id")) {
       const [runId, closeAt] = params as [string, string];
       for (const row of this.invitations) {
         if (row.run_id === runId && ["OFFERED", "CLARIFYING", "COUNTERED"].includes(row.phase) && !row.escalation_open) {
           row.phase = "NO_RESPONSE";
-          row.close_at = closeAt;
+          row.close_at = row.close_at ?? closeAt;
         }
       }
       return [];
@@ -312,19 +318,19 @@ export class FakeNeonFull {
           .map((i) => i.run_id)
           .filter((runId) => {
             const run = this.runs.find((r) => r.run_id === runId);
-            return run && !["SUMMARISED", "HALTED"].includes(run.status);
+            return run && !["HALTED"].includes(run.status);
           }),
       );
       return [...runIds].map((run_id) => ({ run_id }));
     }
     if (t.startsWith("SELECT run_id FROM runs WHERE lower(uploader)")) {
       const [email] = params as [string];
-      return this.runs.filter((r) => r.uploader.toLowerCase() === email && !["SUMMARISED", "HALTED"].includes(r.status)).map((r) => ({ run_id: r.run_id }));
+      return this.runs.filter((r) => r.uploader.toLowerCase() === email && !["HALTED"].includes(r.status)).map((r) => ({ run_id: r.run_id }));
     }
     if (t.startsWith("UPDATE runs SET status = 'HALTED' WHERE run_id")) {
       const [runId] = params as [string];
       const run = this.runs.find((r) => r.run_id === runId);
-      if (run && !["SUMMARISED", "HALTED"].includes(run.status)) run.status = "HALTED";
+      if (run && run.status !== "HALTED") run.status = "HALTED";
       return [];
     }
     if (t.startsWith("SELECT decision FROM escalations WHERE invite_id")) {

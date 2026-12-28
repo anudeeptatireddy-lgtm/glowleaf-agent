@@ -110,7 +110,8 @@ describe("the whole agent on real Postgres", () => {
     await ingestRun({ client, fileBuffer: second, uploader: "boss@glowleaf.com", now: clock.now(), config });
     mail.deliver({ messageId: "<stop@x>", from: "manager@example.com", to: "agent@glowleaf.example", subject: "halt", bodyText: "STOP", headers: {}, attachments: [] } as any);
     await run();
-    expect((await client("SELECT status FROM runs WHERE status = 'HALTED'")).length).toBe(1);
+    // STOP freezes every run of that manager, the already summarised one too
+    expect((await client("SELECT status FROM runs WHERE status = 'HALTED'")).length).toBe(2);
 
     // the only email held back is the offer in the run that was just stopped
     expect((await client("SELECT kind, invite_id FROM outbox WHERE status IN ('BLOCKED','FAILED')")).map((r: any) => `${r.invite_id}:${r.kind}`)).toEqual(["INV-9:T01"]);
