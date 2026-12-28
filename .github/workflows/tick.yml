@@ -33,6 +33,7 @@ jobs:
           end=$((SECONDS + 300))
           queued=0
           ok=0
+          quota=0
           # Queue the next run with retries. --ref skips the GraphQL "default branch" lookup that 502/504'd on
           # 2026-12-11 and broke the chain for good (GitHub's own cron restart is too sparse to rely on).
           queue_next() {
@@ -46,6 +47,7 @@ jobs:
             code=$(curl -s -o /tmp/out.json -w '%{http_code}' --max-time 55 -H "x-tick-secret: $TICK_SECRET" "$TICK_URL" || echo 000)
             echo "$(date -u +%T) -> $code $(head -c 300 /tmp/out.json 2>/dev/null)"
             [ "$code" = "200" ] && ok=$((ok + 1))
+            grep -q 'exceeded the quota' /tmp/out.json 2>/dev/null && quota=1
             if [ $queued -eq 0 ] && [ $SECONDS -ge 150 ]; then
               if queue_next; then queued=1; fi
             fi
@@ -56,7 +58,11 @@ jobs:
           # healthy: on 2026-12-14 every ping got a 302 for hours while this job stayed green. No 200 in a whole
           # run means the agent did not tick at all, so fail the run (GitHub emails the owner about a red run).
           # One red run per 12 hours is an alert; one every 5 minutes is noise that hides it.
-          if [ $ok -eq 0 ]; then
+          if [ $ok -eq 0 ] && [ $quota -eq 1 ]; then
+            # The database plan is used up: known, shown on the dashboard, and fixed only by the owner. A red run
+            # here just emails them at night, over and over.
+            echo "::warning::Not ticking: the database is over its plan quota."
+          elif [ $ok -eq 0 ]; then
             since=$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)
             reported=$(gh run list --repo "${{ github.repository }}" --workflow tick.yml --status failure --created ">=$since" --limit 1 --json databaseId -q length)
             if [ "$reported" = "0" ]; then
