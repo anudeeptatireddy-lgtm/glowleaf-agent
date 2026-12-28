@@ -72,13 +72,6 @@ export async function ingestRun(opts: {
     return blockRun(client, fileSha256, uploader, validated.issues, validated.notes);
   }
 
-  // V13's cross-run half: an earlier, non-terminal invitation for the same
-  // creator + campaign blocks the whole upload, same as the intra-file case.
-  const crossRunIssues = await findCrossRunConflicts(client, validated.plan);
-  if (crossRunIssues.length > 0) {
-    return blockRun(client, fileSha256, uploader, crossRunIssues, validated.notes);
-  }
-
   // Overlapping file (5.6.4): invite_ids that already exist anywhere are
   // ignored, whatever their content; only genuinely new ones are processed.
   const inviteIds = validated.plan.invitations.map((i) => i.inviteId);
@@ -90,6 +83,17 @@ export async function ingestRun(opts: {
           ])).map((r) => String(r.invite_id).toLowerCase()),
         )
       : new Set<string>();
+
+  // V13's cross-run half: an earlier, non-terminal invitation for the same
+  // creator + campaign blocks the whole upload, same as the intra-file case.
+  // Checked on the new rows only, or a re-upload would conflict with itself.
+  const crossRunIssues = await findCrossRunConflicts(client, {
+    ...validated.plan,
+    invitations: validated.plan.invitations.filter((i) => !existingIds.has(i.inviteId.toLowerCase())),
+  });
+  if (crossRunIssues.length > 0) {
+    return blockRun(client, fileSha256, uploader, crossRunIssues, validated.notes);
+  }
 
   const newInvitations = validated.plan.invitations.filter((i) => !existingIds.has(i.inviteId.toLowerCase()));
   const ignoredInviteIds = validated.plan.invitations
@@ -170,6 +174,7 @@ async function findCrossRunConflicts(client: NeonLike, plan: RunPlan): Promise<I
     const rows = await client(
       `SELECT invite_id FROM invitations
          WHERE lower(creator_id) = $1 AND lower(campaign) = $2 AND phase NOT IN ('CONFIRMED','DECLINED','NO_RESPONSE')
+           AND run_id NOT IN (SELECT run_id FROM runs WHERE status = 'HALTED')
          LIMIT 1`,
       [inv.creatorId.toLowerCase(), inv.campaign.toLowerCase()],
     );

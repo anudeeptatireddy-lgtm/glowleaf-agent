@@ -12,13 +12,13 @@ import type { Transport } from "../mail/transport.js";
 import { matchThread } from "../pipeline/threadMatch.js";
 import { processMessage } from "../pipeline/processMessage.js";
 import { applyActions } from "../pipeline/applyActions.js";
-import { dueTimer, hardSlaDue, type TimerConfig } from "./timers.js";
-import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff, withAck } from "../outbound/templates.js";
+import { dueTimer, hardSlaDue, withinLateReplyWindow, type TimerConfig } from "./timers.js";
+import { renderCreatorTemplate, renderT01, renderT07, renderT08, renderT08HoldClause, renderT09, renderT10, creatorSubject, formatDeadline, friendlyFirstName, insertBeforeSignoff, withAck, isTemplateWord } from "../outbound/templates.js";
 import { ACK_TEMPLATES, type AckResolver } from "../reading/ack.js";
 import { renderEscalationBody, escalationSubject } from "../report/escalation.js";
 import { parseManagerCommand } from "../pipeline/managerCommands.js";
 import { verifyManagerCommandSender } from "../pipeline/verify.js";
-import { COMMAND_HELP_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
+import { COMMAND_HELP_TEXT, NOTHING_TO_LOCK_TEXT, operatorAlertSubject, renderOperatorAlertBody } from "../report/manager.js";
 import { enqueueOutbox, flushOutboxOnce } from "../outbound/outbox.js";
 import { renderSummaryBody, type SummaryLine, type PublicStatus } from "../report/summary.js";
 import { DEFAULT_BUDGETS, type InvitationState, type Phase, type TemplateId } from "../policy/types.js";
@@ -49,12 +49,27 @@ export interface PipelineTickConfig {
   uploaders: string[];
 }
 
-function toInvitationState(row: any): InvitationState {
+/** A reply that was stored but never finished is taken up again, this many times in all. */
+const MAX_ATTEMPTS = 3;
+/** No new reply is started after this long, so a tick is never killed half-way through one. */
+const PROCESS_BUDGET_MS = 30_000;
+
+/**
+ * The fee the creator is being asked to accept: the locked one if there is one, otherwise the standard fee until
+ * the one counter at the best offer has gone out, and the best offer from then on, whatever the phase becomes.
+ */
+export function offerOnTable(row: any): number {
+  return row.locked_fee ?? (row.counters_sent > 0 || row.phase === "COUNTERED" ? row.max_fee : row.standard_fee);
+}
+
+function toInvitationState(row: any, lateWindowClosed = false): InvitationState {
   return {
     phase: row.phase,
     standardFee: row.standard_fee,
     maxFee: row.max_fee,
-    offerFee: row.locked_fee ?? (row.phase === "COUNTERED" ? row.max_fee : row.standard_fee),
+    offerFee: offerOnTable(row),
+    declineReason: row.decline_reason ?? null,
+    lateWindowClosed,
     lockedFee: row.locked_fee,
     pendingFee: row.pending_fee,
     escalationOpen: row.escalation_open,
@@ -73,6 +88,7 @@ function topicLabelFromReason(reason: string | null | undefined): string {
   // The label is spliced into the manager's command menu ("... is not possible") and the creator-facing
   // hold/decline notes, so a reason that is not a topic must not be read out as one.
   if (reason === "FEE_CHANGE_AFTER_CONFIRM") return "the fee change";
+  if (reason === "DISPUTE") return "the change to the confirmed deal";
   if (reason === "UNVERIFIED_SENDER" || reason === "AGENT_ERROR") return "that";
   const t = (reason ?? "").split(":")[1] ?? reason ?? "that";
   return t.toLowerCase().replace(/_/g, " ") || "that";
@@ -81,6 +97,7 @@ function topicLabelFromReason(reason: string | null | undefined): string {
 function reasonInWords(reason: string): string {
   if (reason === "AGENT_ERROR") return "The agent hit an error reading this reply, so it did not respond.";
   if (reason === "FEE_CHANGE_AFTER_CONFIRM") return "The creator asked to change the fee after it was confirmed. Nothing was changed or sent.";
+  if (reason === "DISPUTE") return "The creator wants to change or pull out of a confirmed deal. Nothing was changed or sent.";
   if (reason === "TAX_TERM") return "The creator raised a tax term (GST/TDS/net), which the brief does not cover.";
   if (reason === "INFO_REQUEST") return "The creator asked a question the agent is not allowed to answer.";
   if (reason.startsWith("EXTRA_TERM")) return `The creator raised an extra term (${topicLabelFromReason(reason)}) that needs your call.`;
@@ -103,7 +120,7 @@ async function openEscalationAndNotify(
   ).catch(() => [] as any[]);
   if (ins.length === 0) return; // already open: the manager already has the brief (7.5 append is not modeled)
 
-  const position = invRow.locked_fee ?? (invRow.phase === "COUNTERED" ? invRow.max_fee : invRow.standard_fee);
+  const position = offerOnTable(invRow);
   const sentAt = invRow.last_outbound_at
     ? new Date(invRow.last_outbound_at).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" })
     : "n/a";
@@ -255,7 +272,7 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
   } else if (cmd === "DECLINE_EXTRA") {
     await client(`UPDATE invitations SET escalation_open = false, pending_fee = NULL WHERE invite_id = $1`, [inv.invite_id]);
     await close("DECLINE_EXTRA");
-    const r = renderT10({ ...base, offer: String(inv.locked_fee ?? inv.standard_fee) } as any);
+    const r = renderT10({ ...base, offer: String(offerOnTable(inv)), confirmed: inv.phase === "CONFIRMED" } as any);
     await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T10", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T10` });
   } else if (cmd === "PROCEED") {
     if (inv.pending_fee != null && inv.pending_fee <= inv.max_fee) {
@@ -267,16 +284,15 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
       const r = renderT09({ ...base, fee: String(inv.pending_fee) } as any);
       await enqueueOutbox(client, { inviteId: inv.invite_id, kind: "T09", to: inv.creator_email, subject: r.subject, body: r.body, idempotencyKey: `${inv.invite_id}:T09` });
     } else {
-      await client(`UPDATE invitations SET escalation_open = false WHERE invite_id = $1`, [inv.invite_id]);
-      await close("PROCEED");
-      const hold = renderT08({ ...base, topicLabel } as any);
+      // 7.5: with no agreed fee there is nothing to lock. Say so and leave the escalation open, so the deal is
+      // not left looking handled while nothing was sent.
       await enqueueOutbox(client, {
-        inviteId: inv.invite_id,
-        kind: "T08",
-        to: inv.creator_email,
-        subject: hold.subject,
-        body: hold.body,
-        idempotencyKey: `${inv.invite_id}:T08:mgr`,
+        inviteId: esc.invite_id,
+        kind: "M7",
+        to: mail.from,
+        subject: `Re: ${escalationSubject(esc.invite_id, false)}`,
+        body: NOTHING_TO_LOCK_TEXT,
+        idempotencyKey: `${mail.messageId}:NOTHING_TO_LOCK`,
       });
     }
   }
@@ -285,6 +301,8 @@ async function handleManagerMessage(client: NeonClient, mail: any, now: Date): P
 
 export interface ProcessInboundResult {
   processed: number;
+  /** Fetched replies left for the next tick because this one ran long. */
+  deferred?: number;
   /** How many new emails the mailbox returned this tick (count only). */
   fetched?: number;
   /** Mail the safety sweep found that the UID cursor had never returned (spam-filed or skipped). */
@@ -306,6 +324,7 @@ export async function processInbound(
   modelResolver?: ModelResolver,
   operatorEmail?: string,
   ackResolver?: AckResolver,
+  lateReplyHours = 24,
 ): Promise<ProcessInboundResult> {
   let inbound;
   try {
@@ -321,8 +340,15 @@ export async function processInbound(
     return { processed: 0, imapHealthy: false, imapError: detail || "unknown mailbox error", imapErrorKind };
   }
   let processed = 0;
+  let deferred = 0;
+  const startedAt = Date.now();
 
-  for (const mail of inbound) {
+  for (const [index, mail] of inbound.entries()) {
+    // What is left is not stored or marked read, so the next tick fetches it again.
+    if (index > 0 && Date.now() - startedAt > PROCESS_BUDGET_MS) {
+      deferred = inbound.length - index;
+      break;
+    }
     const inserted = await client(
       `INSERT INTO messages (direction, message_id_header, in_reply_to, "references", "from", "to", subject, received_at)
        VALUES ('inbound', $1, $2, $3, $4, $5, $6, $7)
@@ -337,7 +363,15 @@ export async function processInbound(
     // far the rest of this loop body gets, never does.
     await transport.confirmProcessed?.(mail.cursorToken);
 
-    if (inserted.length === 0) continue; // already seen this Message-ID (A10)
+    if (inserted.length === 0) {
+      // Seen before (A10). Only one that never finished (the tick died part-way) is taken up again.
+      const again = await client(
+        `UPDATE messages SET attempts = attempts + 1
+          WHERE message_id_header = $1 AND direction = 'inbound' AND processed_at IS NULL AND attempts < $2 RETURNING id`,
+        [mail.messageId, MAX_ATTEMPTS],
+      );
+      if (again.length === 0) continue;
+    }
 
     // Kill switch (11.4): a STOP from an uploader or manager address halts
     // the run(s) it's tied to, checked before any thread matching — "in any
@@ -427,7 +461,7 @@ export async function processInbound(
       continue;
     }
     const invRow = invRows[0];
-    const invitation = toInvitationState(invRow);
+    const invitation = toInvitationState(invRow, Boolean(invRow.close_at) && !withinLateReplyWindow(new Date(invRow.close_at), now, { lateReplyHours }));
 
     // Per-message isolation (11.3 "any unexpected exception during a
     // message: caught per message; the invitation escalates AGENT_ERROR;
@@ -464,48 +498,6 @@ export async function processInbound(
         match.inviteId,
       ]);
       continue;
-    }
-
-    // counters_sent/clarifications_sent/holds_sent are intentionally not
-    // written here — they're bumped post-send in outbox.ts's markSent, once
-    // the template they gate actually goes out (see its comment).
-    await client(
-      `UPDATE invitations SET
-         phase = COALESCE($2, phase),
-         locked_fee = COALESCE($3, locked_fee),
-         pending_fee = COALESCE($4, pending_fee),
-         escalation_open = COALESCE($5, escalation_open),
-         escalation_reason = COALESCE($6, escalation_reason),
-         decline_reason = COALESCE($7, decline_reason),
-         last_inbound_at = $8,
-         flags_json = flags_json || $9::jsonb
-       WHERE invite_id = $1`,
-      [
-        match.inviteId,
-        applied.patch.phase ?? null,
-        applied.patch.lockedFee ?? null,
-        applied.patch.pendingFee ?? null,
-        applied.patch.escalationOpen ?? null,
-        applied.patch.escalationReason ?? null,
-        applied.patch.declineReason ?? null,
-        now.toISOString(),
-        JSON.stringify({
-          ...(applied.patch.condolenceSent ? { condolenceSent: true } : {}),
-          ...(applied.patch.calmCloseSent ? { calmCloseSent: true } : {}),
-          ...(() => {
-            const t04 = applied.outboxInstructions.find((i) => i.template === "T04");
-            const ask = Number((t04?.vars as { ask?: unknown } | undefined)?.ask);
-            return Number.isFinite(ask) && ask > 0 ? { creatorAsk: ask } : {};
-          })(),
-        }),
-      ],
-    );
-
-    if (applied.suppress) {
-      await client(`INSERT INTO suppression (email_norm, reason, source_message_id) VALUES ($1,'opt_out',$2) ON CONFLICT DO NOTHING`, [
-        invRow.creator_email.toLowerCase(),
-        mail.messageId,
-      ]);
     }
 
     const holdOnly = applied.outboxInstructions.some((i) => i.template === "hold-clause-append");
@@ -556,7 +548,8 @@ export async function processInbound(
         deadline: invRow.post_deadline,
         inviteId: match.inviteId,
         // The fee currently on the table: what T06/T13/T14 restate to the creator.
-        offer: String(invRow.locked_fee ?? (invRow.phase === "COUNTERED" ? invRow.max_fee : invRow.standard_fee)),
+        offer: String(offerOnTable(invRow)),
+        confirmed: invRow.phase === "CONFIRMED",
         ...instr.vars,
       };
       const rendered = renderCreatorTemplate(instr.template as TemplateId, vars as any);
@@ -583,6 +576,48 @@ export async function processInbound(
       });
     }
 
+    // counters_sent/clarifications_sent/holds_sent are intentionally not
+    // written here — they're bumped post-send in outbox.ts's markSent, once
+    // the template they gate actually goes out (see its comment).
+    await client(
+      `UPDATE invitations SET
+         phase = COALESCE($2, phase),
+         locked_fee = COALESCE($3, locked_fee),
+         pending_fee = COALESCE($4, pending_fee),
+         escalation_open = COALESCE($5, escalation_open),
+         escalation_reason = COALESCE($6, escalation_reason),
+         decline_reason = COALESCE($7, decline_reason),
+         last_inbound_at = $8,
+         flags_json = flags_json || $9::jsonb
+       WHERE invite_id = $1`,
+      [
+        match.inviteId,
+        applied.patch.phase ?? null,
+        applied.patch.lockedFee ?? null,
+        applied.patch.pendingFee ?? null,
+        applied.patch.escalationOpen ?? null,
+        applied.patch.escalationReason ?? null,
+        applied.patch.declineReason ?? null,
+        now.toISOString(),
+        JSON.stringify({
+          ...(applied.patch.condolenceSent ? { condolenceSent: true } : {}),
+          ...(applied.patch.calmCloseSent ? { calmCloseSent: true } : {}),
+          ...(() => {
+            const t04 = applied.outboxInstructions.find((i) => i.template === "T04");
+            const ask = Number((t04?.vars as { ask?: unknown } | undefined)?.ask);
+            return Number.isFinite(ask) && ask > 0 ? { creatorAsk: ask } : {};
+          })(),
+        }),
+      ],
+    );
+
+    if (applied.suppress) {
+      await client(`INSERT INTO suppression (email_norm, reason, source_message_id) VALUES ($1,'opt_out',$2) ON CONFLICT DO NOTHING`, [
+        invRow.creator_email.toLowerCase(),
+        mail.messageId,
+      ]);
+    }
+
     await client(`UPDATE messages SET processed_at = $2, invite_id = $3 WHERE message_id_header = $1`, [
       mail.messageId,
       now.toISOString(),
@@ -591,7 +626,7 @@ export async function processInbound(
     processed++;
   }
 
-  return { processed, imapHealthy: true, fetched: inbound.length, recovered: inbound.filter((m) => m.recoveredFrom).length, sweep: transport.sweepLog };
+  return { processed, deferred, imapHealthy: true, fetched: inbound.length, recovered: inbound.filter((m) => m.recoveredFrom).length, sweep: transport.sweepLog };
 }
 
 /**
@@ -699,7 +734,7 @@ export async function fireDueTimers(
         campaign: row.campaign,
         deliverables: row.deliverables,
         deadline: row.post_deadline,
-        offer: String(row.locked_fee ?? row.standard_fee),
+        offer: String(offerOnTable(row)),
         inviteId: row.invite_id,
       });
       await enqueueOutbox(client, {
@@ -799,6 +834,8 @@ export interface PipelineTickResult {
   outboxFlushed: number;
   outboxBlocked: number;
   imapHealthy: boolean;
+  /** Fetched replies this tick ran out of time for. */
+  messagesDeferred?: number;
   mailFetched: number;
   mailRecovered: number;
   sweep?: string[];
@@ -819,7 +856,7 @@ export async function runPipelineTick(params: {
   const now = clock.now();
 
   const invitationsOpened = await openQueuedInvitations(client, now, config);
-  const { processed: messagesProcessed, imapHealthy, imapError, imapErrorKind, fetched, recovered, sweep } = await processInbound(client, transport, now, modelResolver, config.operatorEmail, ackResolver);
+  const { processed: messagesProcessed, deferred, imapHealthy, imapError, imapErrorKind, fetched, recovered, sweep } = await processInbound(client, transport, now, modelResolver, config.operatorEmail, ackResolver, config.timers.lateReplyHours);
   if (!imapHealthy && config.operatorEmail) {
     // Reading the mailbox failed: replies may be sitting unseen. Tell the
     // operator (at most once an hour) instead of failing silently (11.3).
@@ -858,6 +895,7 @@ export async function runPipelineTick(params: {
     outboxFlushed: flush.sent + flush.reconciledAsSent,
     outboxBlocked: flush.blocked,
     imapHealthy,
+    messagesDeferred: deferred ?? 0,
     mailFetched: fetched ?? 0,
     mailRecovered: recovered ?? 0,
     ...(sweep && sweep.length > 0 ? { sweep } : {}),
@@ -881,7 +919,7 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
         managerEmail: r.manager_email,
         phase: r.phase as Phase,
         maxFee: r.max_fee,
-        offerOnTable: r.locked_fee ?? (r.phase === "COUNTERED" ? r.max_fee : r.standard_fee),
+        offerOnTable: offerOnTable(r),
         lockedFee: r.locked_fee,
         creatorVerifiedFigure: typeof r.flags_json?.creatorAsk === "number" ? r.flags_json.creatorAsk : null,
         countersSent: r.counters_sent,
@@ -918,7 +956,8 @@ async function buildGuardContext(client: NeonLike, row: { invite_id: string | nu
       otherInvitationIdentifiers = otherRows
         .flatMap((o) => [o.creator_name, o.campaign])
         .filter((id): id is string => Boolean(id))
-        .filter((id) => id.toLowerCase() !== ownCampaign && id.toLowerCase() !== ownCreatorName);
+        .filter((id) => id.toLowerCase() !== ownCampaign && id.toLowerCase() !== ownCreatorName)
+        .filter((id) => !isTemplateWord(id));
     }
   }
 

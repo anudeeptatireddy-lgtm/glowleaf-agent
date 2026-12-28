@@ -121,6 +121,13 @@ export class FakeNeonFull {
       });
       return [{ id: this.messages.length }];
     }
+    if (t.startsWith("UPDATE messages SET attempts = attempts + 1 WHERE message_id_header")) {
+      const [header, max] = params as [string, number];
+      const m = this.messages.find((x) => x.message_id_header === header);
+      if (!m || m.direction !== "inbound" || m.processed_at || (m.attempts ?? 0) >= max) return [];
+      m.attempts = (m.attempts ?? 0) + 1;
+      return [{ id: 1 }];
+    }
     if (t.startsWith("UPDATE messages SET processed_at = $2, invite_id = $3, attempts")) {
       const [message_id_header, processed_at, invite_id] = params as any[];
       const m = this.messages.find((x) => x.message_id_header === message_id_header);

@@ -1,0 +1,204 @@
+// Bugs a reviewer found by walking the live evaluation path (28 Dec 2026). Each test is the sequence that broke.
+
+import { describe, expect, it } from "vitest";
+import { addInvitation, blocked, outboxOf, reply, sentTo, tick, world, type World } from "./harness/edgeKit.js";
+import { SimMail } from "../src/mail/sim.js";
+import { FakeNeonDb } from "./harness/fakeNeon.js";
+import { ingestRun } from "../src/ingest/ingestRun.js";
+import { decide } from "../src/policy/decide.js";
+import { buildXlsx, CREATORS_HEADER, INVITATIONS_HEADER } from "./harness/workbookBuilder.js";
+
+const row = (w: World, inv: any) => w.db.invitations.find((i: any) => i.invite_id === inv.invite_id)!;
+const openEsc = (w: World, inv: any) => w.db.escalations.filter((e: any) => e.invite_id === inv.invite_id && e.status === "OPEN");
+
+async function confirmed(w: World) {
+  const inv = addInvitation(w);
+  reply(w, inv, "Yes, 8000 works for me");
+  await tick(w);
+  expect(row(w, inv).phase).toBe("CONFIRMED");
+  return inv;
+}
+
+describe("a confirmed deal stays confirmed", () => {
+  it.each(["Thanks!", "Great, looking forward!", "Awesome, thank you so much.", "Perfect. Will do.", "Sounds good, speak soon"])(
+    "%j is recorded and not answered",
+    async (text) => {
+      const w = world();
+      const inv = await confirmed(w);
+      const before = w.mail.sent.length;
+      reply(w, inv, text);
+      await tick(w);
+      expect(row(w, inv).phase).toBe("CONFIRMED");
+      expect(openEsc(w, inv)).toHaveLength(0);
+      expect(w.mail.sent).toHaveLength(before);
+    },
+  );
+
+  it("a withdrawal goes to the manager instead of closing the deal quietly", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    reply(w, inv, "Sorry, I can't do this anymore. I'm not interested.");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+    expect(openEsc(w, inv)).toHaveLength(1);
+  });
+
+  it("a bot question after confirming is answered honestly, without asking for another yes", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    const before = sentTo(w, inv.creator_email).length;
+    reply(w, inv, "Wait, are you a bot?");
+    await tick(w);
+    const mail = sentTo(w, inv.creator_email);
+    expect(mail).toHaveLength(before + 1);
+    expect(mail.at(-1)!.body).toMatch(/automated assistant/);
+    expect(mail.at(-1)!.body).not.toMatch(/reply "Yes/i);
+    expect(blocked(w)).toHaveLength(0);
+  });
+
+  it("DECLINE_EXTRA on a confirmed deal reaches the creator", async () => {
+    const w = world();
+    const inv = await confirmed(w);
+    reply(w, inv, "Can I get an advance payment?");
+    await tick(w);
+    const m2 = w.mail.sent.find((m) => /^ESCALATION/.test(m.subject))!;
+    w.mail.deliver({
+      messageId: "<dx@mgr>", inReplyTo: m2.messageId, references: m2.messageId, from: inv.manager_email, to: "agent@glowleaf.example",
+      subject: `Re: ESCALATION [${inv.invite_id}]`, bodyText: "DECLINE_EXTRA", headers: {}, attachments: [],
+    } as any);
+    await tick(w);
+    expect(outboxOf(w, inv.invite_id).find((o: any) => o.kind === "T10")?.status).toBe("SENT");
+    expect(row(w, inv).locked_fee).toBe(8_000);
+  });
+});
+
+describe("closed invitations", () => {
+  it("a polite thank-you after a creator declined is not answered with another pitch", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "DECLINED", decline_reason: "creator_declined" });
+    reply(w, inv, "Thanks anyway, all the best!");
+    await tick(w);
+    expect(sentTo(w, inv.creator_email)).toHaveLength(0);
+    expect(row(w, inv).phase).toBe("DECLINED");
+  });
+
+  it("a yes more than 24 hours after the close is recorded, not confirmed", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "NO_RESPONSE", close_at: w.clock.now().toISOString() });
+    w.clock.advanceMinutes(25 * 60);
+    reply(w, inv, "Yes, 8000");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("NO_RESPONSE");
+  });
+});
+
+describe("after the counter, the offer on the table is the counter", () => {
+  async function countered(w: World) {
+    const inv = addInvitation(w);
+    reply(w, inv, "I'd need 18000 for this");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("COUNTERED");
+    return inv;
+  }
+
+  it("the reminder goes out and quotes the counter", async () => {
+    const w = world();
+    const inv = await countered(w);
+    w.clock.advanceMinutes(61);
+    await tick(w);
+    expect(blocked(w)).toHaveLength(0);
+    expect(sentTo(w, inv.creator_email).at(-1)!.body).toMatch(/12,?000/);
+  });
+
+  it("an unclear reply then a yes confirms at the counter, not the old fee", async () => {
+    const w = world();
+    const inv = await countered(w);
+    reply(w, inv, "Hmm, sounds interesting");
+    await tick(w);
+    expect(blocked(w)).toHaveLength(0);
+    reply(w, inv, "Yes, that works");
+    await tick(w);
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+    expect(row(w, inv).locked_fee).toBe(12_000);
+  });
+});
+
+describe("other people's names never block an email", () => {
+  it.each(["there", "Om", "Happy", "Will"])("a creator called %j does not block the others' offers", async (name) => {
+    const w = world();
+    addInvitation(w, { invite_id: "INV-X", creator_name: name, phase: "QUEUED" });
+    for (let i = 0; i < 12; i++) addInvitation(w, { invite_id: `INV-${200 + i}`, creator_name: "Riya", phase: "QUEUED" });
+    await tick(w);
+    expect(blocked(w)).toHaveLength(0);
+  });
+});
+
+describe("a reply is not lost when a tick dies part-way", () => {
+  it("the same message, fetched again, is processed", async () => {
+    const w = world();
+    const inv = addInvitation(w);
+    const real = w.db.client;
+    let fail = true;
+    w.db.client = (async (text: string, params?: unknown[]) => {
+      if (fail && text.includes("INSERT INTO outbox")) {
+        fail = false;
+        throw new Error("function killed");
+      }
+      return real(text, params);
+    }) as typeof real;
+
+    reply(w, inv, "Yes, 8000", { messageId: "<once@creator>" });
+    await tick(w).catch(() => undefined);
+    w.mail = new SimMail(); // the sweep hands the same message over again
+    reply(w, inv, "Yes, 8000", { messageId: "<once@creator>" });
+    w.db.client = real;
+    await tick(w);
+
+    expect(row(w, inv).phase).toBe("CONFIRMED");
+    expect(sentTo(w, inv.creator_email).some((m) => /8,?000/.test(m.body))).toBe(true);
+  });
+
+  it("a send that already reached the Sent folder is not sent twice", async () => {
+    const w = world();
+    const inv = addInvitation(w, { phase: "QUEUED" });
+    await tick(w);
+    const sent = w.db.outbox.find((o: any) => o.kind === "T01")!;
+    Object.assign(sent, { status: "SENDING", lease_until: w.clock.now().toISOString() }); // killed before the SENT write
+    w.clock.advanceMinutes(6);
+    await tick(w);
+    expect(sentTo(w, inv.creator_email)).toHaveLength(1);
+    expect(sent.status).toBe("SENT");
+  });
+});
+
+describe("an acceptance with an extra ask", () => {
+  it("parks the offer as the fee to lock when the reading says yes but names no figure", () => {
+    const inv = {
+      phase: "OFFERED", standardFee: 8_000, maxFee: 12_000, offerFee: 8_000, lockedFee: null, pendingFee: null, escalationOpen: false,
+      countersSent: 0, clarificationsSent: 0, remindersSent: 0, holdsSent: 0, outboundCount: 1, condolenceSent: false, calmCloseSent: false,
+    } as const;
+    const reading = {
+      feeStance: "AGREES_TO_OFFER", resolvedAmount: null, conditional: false, pricingStructure: "SINGLE_TOTAL",
+      uncoveredTopics: ["ADVANCE_PAYMENT"], signals: new Set(), senderVerified: true, sourceKind: "human",
+    } as const;
+    expect(decide({ ...inv }, { ...reading, uncoveredTopics: [...reading.uncoveredTopics], signals: new Set() })).toContainEqual({ type: "PARK_PENDING_FEE", fee: 8_000 });
+  });
+});
+
+describe("re-uploading a roster with one new row while the run is open", () => {
+  const config = { minLeadDays: 2, feeHardMax: 500000, maxToStdRatio: 3, maxInvitations: 50, mailUser: "agent@glowleaf.example" };
+  const file = (ids: [string, string][]) =>
+    buildXlsx({
+      Creators: [CREATORS_HEADER, ...ids.map(([, c]) => [c, "Riya", `${c.toLowerCase()}@example.com`, "beauty", 10000, 14000])],
+      Invitations: [INVITATIONS_HEADER, ...ids.map(([i, c]) => [i, c, "Launch", "1 reel", "2026-12-20", "manager@example.com"])],
+    });
+
+  it("invites only the new creator instead of blocking the whole file", async () => {
+    const db = new FakeNeonDb();
+    const now = new Date("2026-12-01T00:00:00Z");
+    await ingestRun({ client: db.client, fileBuffer: file([["INV-001", "C001"]]), uploader: "a@x.com", now, config });
+    const again = await ingestRun({ client: db.client, fileBuffer: file([["INV-001", "C001"], ["INV-002", "C002"]]), uploader: "a@x.com", now, config });
+    expect(again.kind).toBe("ACCEPTED");
+    if (again.kind === "ACCEPTED") expect(again.acceptedInviteIds).toEqual(["INV-002"]);
+  });
+});

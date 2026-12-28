@@ -144,6 +144,24 @@ export async function flushOutboxOnce(params: {
   const result: FlushResult = { sent: 0, blocked: 0, retried: 0, reconciledAsSent: 0 };
 
   for (const row of rows) {
+    // A row claimed before may have gone out already (the function was killed between SMTP and the SENT write).
+    if (row.attempts > 1 && row.message_id_header) {
+      let found: boolean;
+      try {
+        found = await transport.findSent(row.message_id_header);
+      } catch {
+        await markPendingForRetry(client, row.id); // can't tell yet: better late than twice
+        result.retried++;
+        continue;
+      }
+      if (found) {
+        await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
+        await logOutbound(client, { to: row.to, subject: row.subject, body: row.body, messageId: row.message_id_header }, row.invite_id, now);
+        result.reconciledAsSent++;
+        continue;
+      }
+    }
+
     const candidate: OutboundCandidate = {
       kind: row.kind,
       to: row.to,
@@ -211,7 +229,7 @@ export async function flushOutboxOnce(params: {
     } catch {
       // Crash/exception between the SMTP call and the SENT write: check the
       // Sent folder by Message-ID before assuming nothing happened (9.4.3).
-      const found = row.message_id_header ? await transport.findSent(row.message_id_header) : false;
+      const found = row.message_id_header ? await transport.findSent(row.message_id_header).catch(() => false) : false;
       if (found) {
         await markSent(client, row.id, now.toISOString(), row.invite_id, row.kind);
         await logOutbound(client, mail, row.invite_id, now);

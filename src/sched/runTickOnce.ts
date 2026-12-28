@@ -108,7 +108,7 @@ export async function runTickOnce(opts: { force?: boolean } = {}): Promise<Recor
   if (quota.length > 0) llm.quota = quota; // remaining free requests/tokens and when they reset, as the provider reports them
 
   // A mail backlog, or anything still waiting on a timer or a retry, keeps the ticker at full speed.
-  const busy = transport.behind || (await client(WORK_IN_FLIGHT_SQL).then((rows) => rows.length > 0, () => true));
+  const busy = transport.behind || Number(result.messagesDeferred) > 0 || (await client(WORK_IN_FLIGHT_SQL).then((rows) => rows.length > 0, () => true));
   gate.settle(mark, busy);
   return { mode: mailConfigured ? "pipeline" : "pipeline-simmail", sendMode: config.sendMode, rosterTrusted: config.trustRoster && config.sendMode === "sandbox", ...result, llm };
   }

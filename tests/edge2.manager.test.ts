@@ -50,15 +50,16 @@ describe("manager commands, end to end", () => {
     expect(m2.body).toMatch(/DECLINE_EXTRA/);
   });
 
-  it("PROCEED with nothing pending holds the creator and closes the escalation", async () => {
+  it("PROCEED with nothing pending tells the manager so and leaves the escalation open (7.5)", async () => {
     const w = world();
     const { inv, m2 } = await escalated(w);
+    const before = creatorMail(w, inv).length;
     managerReply(w, inv, m2, "PROCEED");
     await tick(w);
-    expect(esc(w, inv.invite_id)?.status).toBe("CLOSED");
-    expect(esc(w, inv.invite_id)?.decision).toBe("PROCEED");
-    expect(row(w, inv.invite_id).escalation_open).toBe(false);
-    expect(outboxOf(w, inv.invite_id).some((o: any) => o.kind === "T08" && o.status === "SENT")).toBe(true);
+    expect(esc(w, inv.invite_id)?.status).toBe("OPEN");
+    expect(row(w, inv.invite_id).escalation_open).toBe(true);
+    expect(creatorMail(w, inv)).toHaveLength(before);
+    expect(sentTo(w, inv.manager_email).some((m) => /nothing to lock/.test(m.body))).toBe(true);
   });
 
   it("PROCEED with a pending fee inside the max locks it and confirms", async () => {
@@ -118,6 +119,7 @@ describe("manager commands, end to end", () => {
   it.each(["Proceed.", "proceed, thanks", "PROCEED!"])("tolerates light punctuation: %j", async (text) => {
     const w = world();
     const { inv, m2 } = await escalated(w);
+    row(w, inv.invite_id).pending_fee = 8_000;
     managerReply(w, inv, m2, text);
     await tick(w);
     expect(esc(w, inv.invite_id)?.decision).toBe("PROCEED");
@@ -126,6 +128,7 @@ describe("manager commands, end to end", () => {
   it("a command only counts once: a second command after PROCEED does nothing", async () => {
     const w = world();
     const { inv, m2 } = await escalated(w);
+    row(w, inv.invite_id).pending_fee = 8_000;
     managerReply(w, inv, m2, "PROCEED");
     await tick(w);
     const sent = w.mail.sent.length;
@@ -154,6 +157,7 @@ describe("manager commands: threading as real clients produce it", () => {
     managerReply(w, inv, m2, "what do I do?");
     await tick(w);
     const help = w.mail.sent.find((m) => m.to.includes(inv.manager_email) && m !== m2 && /^Re: ESCALATION/.test(m.subject))!;
+    row(w, inv.invite_id).pending_fee = 8_000;
     managerReply(w, inv, help, "PROCEED", { references: `${help.references} ${help.messageId}` });
     await tick(w);
     expect(esc(w, inv.invite_id)?.decision).toBe("PROCEED");

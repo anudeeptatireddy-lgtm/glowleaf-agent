@@ -57,6 +57,10 @@ export interface InvitationState {
   outboundCount: number;
   condolenceSent: boolean;
   calmCloseSent: boolean;
+  /** Why a DECLINED invitation closed; decides whether a late reply may reopen it (7.6). */
+  declineReason?: string | null;
+  /** True once LATE_REPLY_HOURS have passed since the close. */
+  lateWindowClosed?: boolean;
 }
 
 export type FeeStance = "AGREES_TO_OFFER" | "PROPOSES_FEE" | "DECLINES" | "NO_FEE_POSITION";

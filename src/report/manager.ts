@@ -24,5 +24,9 @@ export function renderHaltBody(haltedBy: string, at: string): string {
   return `All sending is frozen, confirmed as of ${at}, following a STOP from ${haltedBy}.`;
 }
 
+/** Sent when a manager replies PROCEED and no fee has been agreed yet (7.5). */
+export const NOTHING_TO_LOCK_TEXT =
+  "The creator has not agreed a fee yet, so PROCEED has nothing to lock. This stays open: reply DECLINE_EXTRA, DROP or HANDLE, or send PROCEED again once they accept.";
+
 export const COMMAND_HELP_TEXT =
   "To act on this escalation, reply in this thread with one of these on the first line: PROCEED, DECLINE_EXTRA, DROP or HANDLE.";

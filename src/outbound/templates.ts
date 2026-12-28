@@ -22,6 +22,8 @@ export interface CreatorTemplateVars {
   campaignList?: string;
   inviteId: string;
   name: string; // for subject, may differ from firstName when blank -> "there"
+  /** The deal is already locked: nothing may ask the creator to say yes again. */
+  confirmed?: boolean;
 }
 
 const BUDGET_FIELD: Record<TemplateId, "clarification" | "reminder" | "counter" | "hold" | "none"> = {
@@ -63,11 +65,11 @@ export const ALLOWED_PHASES: Record<string, string[]> = {
   T07: ["OFFERED", "CLARIFYING", "COUNTERED"], // no phase change
   T08: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"], // no definitive change
   T09: ["CONFIRMED"],
-  T10: ["OFFERED", "CLARIFYING", "COUNTERED"], // returns to normal negotiation
+  T10: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"], // returns to normal negotiation; a confirmed deal stays confirmed
   T11: ["DECLINED"],
   T12: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"], // no required change
-  T13: ["OFFERED", "CLARIFYING", "COUNTERED"],
-  T14: ["OFFERED", "CLARIFYING", "COUNTERED"],
+  T13: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"],
+  T14: ["OFFERED", "CLARIFYING", "COUNTERED", "CONFIRMED"],
   T15: ["OFFERED", "CLARIFYING", "COUNTERED"],
 };
 
@@ -349,6 +351,10 @@ export function renderCreatorTemplate(id: TemplateId, v: CreatorTemplateVars): R
       );
       break;
     case "T13":
+      if (v.confirmed) {
+        body = frame(v, id, `Good question. I'm an automated assistant working with the Glowleaf team, and a person from the team can step in whenever you need one.\n\nWe're all confirmed: ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}.`);
+        break;
+      }
       body = frame(
         v,
         id,
@@ -359,6 +365,10 @@ export function renderCreatorTemplate(id: TemplateId, v: CreatorTemplateVars): R
       );
       break;
     case "T14":
+      if (v.confirmed) {
+        body = frame(v, id, `Happy to clarify. We're confirmed for ${s.deliverables}, posted by ${s.deadline}, at ₹${s.offer}. There's nothing more you need to reply with.`);
+        break;
+      }
       body = frame(
         v,
         id,
@@ -474,6 +484,12 @@ export function renderT10(v: CreatorTemplateVars): RenderedMessage {
   const seed = `${v.inviteId}|T10`;
   const s = slots(v);
   const what = topicPhrase(v.topicLabel) ?? "that";
+  if (v.confirmed) {
+    return {
+      subject: creatorSubject(v, true),
+      body: frame(v, "T10", `Thanks for raising it. We're not able to take on ${what} on this campaign. What we confirmed stays as it is: ₹${s.offer} for ${s.deliverables}, posted by ${s.deadline}.`),
+    };
+  }
   return {
     subject: creatorSubject(v, true),
     body: frame(
@@ -485,4 +501,37 @@ export function renderT10(v: CreatorTemplateVars): RenderedMessage {
       ]),
     ),
   };
+}
+
+// ---------------------------------------------------------------------------
+// The templates' own words, for G14.
+// ---------------------------------------------------------------------------
+
+let vocabulary: Set<string> | null = null;
+
+/**
+ * True when the fixed wording itself uses this word, capitalised or not as given. Another invitation's creator or
+ * campaign of that name ("Happy", or the stand-in "there") cannot be told apart from our own text, so it is no
+ * evidence of a leak and must not block the email.
+ */
+export function isTemplateWord(word: string): boolean {
+  if (!vocabulary) {
+    const words = new Set<string>();
+    const ids: TemplateId[] = ["T02", "T04", "T05", "T06", "T06b", "T06c", "T06d", "T11", "T12", "T13", "T14", "T15"];
+    const blank = { firstName: "", name: "", campaign: "", deliverables: "", deadline: "", offer: "", ask: "", bestOffer: "", fee: "", replyBy: "", topicLabel: "that", campaignList: "" };
+    for (let seed = 0; seed < 24; seed++) {
+      for (const confirmed of [false, true]) {
+        const v = { ...blank, inviteId: `V${seed}`, confirmed };
+        const bodies = [
+          ...ids.map((id) => renderCreatorTemplate(id, v).body),
+          ...[renderT01, renderT07, renderT09, renderT10].map((render) => render(v).body),
+          renderT08(v).body,
+          renderT08HoldClause(v),
+        ];
+        for (const body of bodies) for (const w of body.match(/[\p{L}']+/gu) ?? []) words.add(w);
+      }
+    }
+    vocabulary = words;
+  }
+  return vocabulary.has(word);
 }

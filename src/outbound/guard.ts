@@ -102,6 +102,12 @@ function withoutRosterText(text: string, rosterText: string[] | undefined): stri
   return out;
 }
 
+/** The identifier as a whole word, as written: a creator called "Om" is not found inside "from". */
+function mentions(text: string, identifier: string): boolean {
+  const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(text);
+}
+
 export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): GuardResult {
   // G11 — kill switch / halted run, checked first: nothing below matters if sending is frozen.
   if (ctx.runHalted || ctx.globalKillSwitch) {
@@ -278,9 +284,9 @@ export function runGuard(candidate: OutboundCandidate, ctx: GuardContext): Guard
 
   // G14 — no data from another invitation, except T06c naming this creator's own campaigns.
   if (candidate.recipientType === "creator" && candidate.kind !== "T06c" && ctx.otherInvitationIdentifiers?.length) {
-    const ownBodyLower = withoutRosterText(candidate.body, ctx.invitation?.rosterText).toLowerCase();
+    const ownBody = withoutRosterText(candidate.body, ctx.invitation?.rosterText);
     for (const identifier of ctx.otherInvitationIdentifiers) {
-      if (identifier && ownBodyLower.includes(identifier.toLowerCase())) {
+      if (identifier && mentions(ownBody, identifier)) {
         return { ok: false, code: "G14", reason: `contains data from another invitation ("${identifier}")` };
       }
     }

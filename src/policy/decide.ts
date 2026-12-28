@@ -80,6 +80,22 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
     return actions;
   }
 
+  // 7.6 — a closed invitation reopens only for NO_RESPONSE or a price/unclear close, inside the late window.
+  // A creator who declined, opted out or was dropped is never written to again, and after a price or unclear
+  // close "no worries, thanks" is not a new negotiation.
+  if (inv.phase === "DECLINED" || inv.phase === "NO_RESPONSE") {
+    const reason = (inv.declineReason ?? "").toLowerCase();
+    const reopenable = !inv.lateWindowClosed && (inv.phase === "NO_RESPONSE" || ["price", "unclear", "no_response"].includes(reason));
+    if (!reopenable || (inv.phase === "DECLINED" && reading.feeStance === "NO_FEE_POSITION" && !reading.signals.has("QUESTION"))) {
+      return [{ type: "RECORD_ONLY" }];
+    }
+  }
+
+  // 7.6 — a confirmed deal is never closed or renegotiated by the agent: anger is for a person.
+  if (inv.phase === "CONFIRMED" && reading.signals.has("HOSTILE")) {
+    return [{ type: "OPEN_ESCALATION", reason: "DISPUTE", urgent: false }];
+  }
+
   // R3 — hostile, no threat.
   if (reading.signals.has("HOSTILE")) {
     const actions: Action[] = [];
@@ -108,9 +124,12 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
     if (inv.holdsSent < budgets.holdCap && outboundRoomLeft(inv, budgets)) {
       actions.push({ type: "APPEND_HOLD_CLAUSE", topic });
     }
-    // Still negotiate the fee by R9/R10, but never confirm while this is open.
-    if (reading.feeStance === "AGREES_TO_OFFER" && reading.resolvedAmount !== null) {
-      actions.push({ type: "PARK_PENDING_FEE", fee: reading.resolvedAmount });
+    // Still negotiate the fee by R9/R10, but never confirm while this is open. A locked fee is not re-parked.
+    if (inv.phase === "CONFIRMED") {
+      // nothing to park
+    } else if (reading.feeStance === "AGREES_TO_OFFER") {
+      // "Yes, but can I get an advance?" names no figure: what they accepted is the offer on the table.
+      actions.push({ type: "PARK_PENDING_FEE", fee: reading.resolvedAmount ?? inv.offerFee });
     } else if (reading.feeStance === "PROPOSES_FEE" && reading.resolvedAmount !== null && reading.resolvedAmount <= inv.maxFee) {
       actions.push({ type: "PARK_PENDING_FEE", fee: reading.resolvedAmount });
     }
@@ -136,12 +155,15 @@ export function decide(inv: InvitationState, reading: Reading, budgets: Budgets 
 
   // After confirmation the fee is locked. A later "can we make it 11000?" must
   // not quietly re-lock a higher fee (and re-send a confirmation): that lets a
-  // creator ratchet the price up one reply at a time. A human decides; a plain
-  // "thanks / yes" is recorded and never answered (no reply loop).
-  if (inv.phase === "CONFIRMED" && (reading.feeStance === "PROPOSES_FEE" || reading.feeStance === "AGREES_TO_OFFER")) {
-    const sameAsLocked = reading.resolvedAmount === null || reading.resolvedAmount === inv.lockedFee;
-    if (reading.feeStance === "AGREES_TO_OFFER" || sameAsLocked) return [{ type: "RECORD_ONLY" }];
-    return [{ type: "OPEN_ESCALATION", reason: "FEE_CHANGE_AFTER_CONFIRM", urgent: false }];
+  // creator ratchet the price up one reply at a time. A human decides, as they
+  // do for a withdrawal; thanks, a repeated yes and small talk are recorded and
+  // never answered (no reply loop, and no "are you happy with this?" again).
+  if (inv.phase === "CONFIRMED") {
+    if (reading.feeStance === "DECLINES") return [{ type: "OPEN_ESCALATION", reason: "DISPUTE", urgent: false }];
+    if (reading.feeStance === "PROPOSES_FEE" && reading.resolvedAmount !== null && reading.resolvedAmount !== inv.lockedFee) {
+      return [{ type: "OPEN_ESCALATION", reason: "FEE_CHANGE_AFTER_CONFIRM", urgent: false }];
+    }
+    return [{ type: "RECORD_ONLY" }];
   }
 
   // R9 — agrees to the offer on the table. By the time reconciliation (8.5)
